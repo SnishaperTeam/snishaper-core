@@ -10,22 +10,6 @@
 
 ---
 
-## 下游项目
-
-本库被以下应用嵌入，**并行维护**：
-
-| | [SniShaper](https://github.com/SnishaperTeam/SniShaper) | [FlowWeaver](https://github.com/SnishaperTeam/FlowWeaver) | snishaper-core（本仓库） |
-|---|---|---|---|
-| 定位 | 轻量级代理服务端（GUI + CLI） | 功能全面的客户端 / 网关 | 可嵌入的 Go 核心库 |
-| 核心能力 | 界面、系统代理、托盘、进化模式 | Clash 订阅、全协议节点、WireGuard、TUN 网关 | ProxyServer、RuleManager、DoH、证书、TUN 数据面 |
-| 面向对象 | 最终用户 | 最终用户 | Go 开发者 |
-
-两个应用都直接依赖本库，产品名经 `config.Brand` 注入（SniShaper 使用默认值 `SniShaper`，FlowWeaver 注入 `FlowWeaver`）；规则文件格式与配置语义在三者间保持一致。
-
-移动端同样基于本库：SniShaper 的 Android 客户端 [Snishaper-Droid](https://github.com/SnishaperTeam/Snishaper-Droid) 经 gomobile 把本库编译为 AAR，在 Android 上复用同一引擎。
-
----
-
 ## 特性
 
 - **混合端口代理**：单端口同时提供 HTTP CONNECT 与 SOCKS5。
