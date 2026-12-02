@@ -42,6 +42,76 @@ func TestVerifyChainOnlyRejectsSelfSigned(t *testing.T) {
 	}
 }
 
+func TestVerifyChainAgainstEnforcesHostname(t *testing.T) {
+	caKey, caCert := newCA(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(caCert)
+	leaf := newLeaf(t, caCert, caKey, "dns.example.net")
+
+	// 匹配主机名：通过
+	if err := verifyChainAgainst(roots, "dns.example.net", []*x509.Certificate{leaf}); err != nil {
+		t.Fatalf("expected matching hostname to pass: %v", err)
+	}
+	// 主机名不匹配：必须拒绝（仅链校验会放行任意 CA 证书）
+	if err := verifyChainAgainst(roots, "other.example", []*x509.Certificate{leaf}); err == nil {
+		t.Fatal("expected hostname mismatch to be rejected")
+	}
+	// 空主机名（链校验语义）：同一叶子证书通过
+	if err := verifyChainAgainst(roots, "", []*x509.Certificate{leaf}); err != nil {
+		t.Fatalf("expected chain-only verification to pass: %v", err)
+	}
+}
+
+func newCA(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, cert
+}
+
+func newLeaf(t *testing.T, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, dnsName string) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: dnsName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{dnsName},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, &key.PublicKey, parentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
 func TestMapNAT64Addr(t *testing.T) {
 	if got, ok := MapNAT64Addr("1.2.3.4", ""); got != "1.2.3.4" || !ok {
 		t.Fatalf("empty prefix: got %q ok=%v", got, ok)

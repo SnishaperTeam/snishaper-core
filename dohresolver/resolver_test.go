@@ -130,3 +130,17 @@ func TestResolveIPsCanceledCallerDoesNotPoisonCache(t *testing.T) {
 		t.Fatalf("canceled caller must not poison negative cache, got: %v", err)
 	}
 }
+
+// TestQuicVerifyHost 验证 QUIC DoH 路径的证书校验目标选择：
+// SNI 未伪造时必须校验节点真实主机名（对齐主代理路径 strict_real 默认），
+// SNI 已伪造时退化为链校验（返回空串）。
+func TestQuicVerifyHost(t *testing.T) {
+	const host = "dns.example.net"
+
+	if got := quicVerifyHost(host, Rule{}); got != host {
+		t.Fatalf("SNI not faked: expected %q, got %q", host, got)
+	}
+	if got := quicVerifyHost(host, Rule{SniFake: "fake.example.com"}); got != "" {
+		t.Fatalf("SNI faked: expected chain-only (empty), got %q", got)
+	}
+}

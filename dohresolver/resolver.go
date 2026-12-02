@@ -299,6 +299,16 @@ func (r *FailoverResolver) Close() {
 	}
 }
 
+// quicVerifyHost 返回 DoH QUIC 路径应做主机名校验的目标：SNI 未被伪造时
+// 为节点真实主机名（对齐主代理路径 defaultUpstreamCertVerify 的 strict_real
+// 默认），SNI 已伪造时返回空串（无法匹配真实主机名，退化为链校验）。
+func quicVerifyHost(host string, rule Rule) string {
+	if rule.SniFake != "" {
+		return ""
+	}
+	return host
+}
+
 func (r *FailoverResolver) getNodeClient(ctx context.Context, node DNSNode) (*http.Client, error) {
 	parsedURL, err := url.Parse(node.URL)
 	if err != nil {
@@ -351,10 +361,18 @@ func (r *FailoverResolver) getNodeClient(ctx context.Context, node DNSNode) (*ht
 			tlsConfig.EncryptedClientHelloConfigList = echBytes
 			tlsConfig.InsecureSkipVerify = false
 		} else if !node.CertVerify.AllowUnknownAuthority {
-			// 与主代理路径一致：默认仅校验证书链（不匹配主机名），
-			// 不再无验证放行；用户显式允许未知 CA 时保持原行为
-			tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
-				return config.VerifyChainOnly(cs.PeerCertificates)
+			// 与主代理路径一致（defaultUpstreamCertVerify）：SNI 未被伪造时
+			// 校验真实主机名——仅链校验会接受任意 CA 签发的证书，等于对
+			// 主动中间人放行；SNI 已伪造时无法匹配真实主机名，退化为链
+			// 校验。用户显式允许未知 CA 时保持原行为。
+			if vh := quicVerifyHost(host, rule); vh != "" {
+				tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+					return config.VerifyChainAndHost(vh, cs.PeerCertificates)
+				}
+			} else {
+				tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+					return config.VerifyChainOnly(cs.PeerCertificates)
+				}
 			}
 		}
 		if rule.SniFake != "" {

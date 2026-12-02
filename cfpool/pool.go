@@ -694,6 +694,11 @@ func FetchCloudflareIPs(apiKey string) ([]string, error) {
 	return FetchCDNIPs("cloudflare", apiKey)
 }
 
+// maxAPIResponseBytes caps the IP source API response. The payload is a small
+// JSON list of IPs; anything larger is a hostile or hijacked endpoint trying to
+// exhaust memory through an unbounded read.
+const maxAPIResponseBytes = 1 << 20
+
 // FetchCDNIPs retrieves preferred edge IPs for the named CDN. It returns an
 // error for CDNs without a fetch endpoint — callers should treat that as
 // "manual-only pool" rather than a fatal condition.
@@ -706,7 +711,13 @@ func FetchCDNIPs(cdn string, apiKey string) ([]string, error) {
 		apiKey = "o1zrmHAF"
 	}
 	url := fmt.Sprintf("https://www.wetest.vip/api/cf2dns/%s?key=%s&type=v4", endpoint, apiKey)
+	return fetchCDNIPsFromURL(url)
+}
 
+// fetchCDNIPsFromURL downloads and parses the IP source API response from an
+// explicit URL. The read is bounded by maxAPIResponseBytes so a hijacked or
+// redirected endpoint cannot balloon memory.
+func fetchCDNIPsFromURL(url string) ([]string, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
@@ -714,9 +725,18 @@ func FetchCDNIPs(cdn string, apiKey string) ([]string, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("IP source API returned status %d", resp.StatusCode)
+	}
+
+	// Read one byte past the cap so an oversized body is detected instead of
+	// being silently truncated at maxAPIResponseBytes.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxAPIResponseBytes {
+		return nil, fmt.Errorf("IP source API response exceeds the %d byte limit", maxAPIResponseBytes)
 	}
 
 	var apiRes cfApiResponse

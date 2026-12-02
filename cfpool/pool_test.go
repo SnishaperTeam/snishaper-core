@@ -1,6 +1,7 @@
 package cfpool
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -45,4 +46,47 @@ func TestGetAllIPsWithStatsReturnsSnapshot(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+// TestFetchCDNIPsCapsResponseSize 验证 IP 源 API 响应读取有上限：
+// 超过上限的响应（劫持/投毒端点）必须报错而非耗尽内存。
+func TestFetchCDNIPsCapsResponseSize(t *testing.T) {
+	oversize := bytes.Repeat([]byte("a"), maxAPIResponseBytes+1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(oversize)
+	}))
+	defer srv.Close()
+
+	if _, err := fetchCDNIPsFromURL(srv.URL); err == nil {
+		t.Fatal("expected oversized response to be rejected")
+	}
+}
+
+// TestFetchCDNIPsRejectsNonOKStatus 验证非 200 状态码直接报错。
+func TestFetchCDNIPsRejectsNonOKStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	if _, err := fetchCDNIPsFromURL(srv.URL); err == nil {
+		t.Fatal("expected non-200 status to be rejected")
+	}
+}
+
+// TestFetchCDNIPsParsesValidResponse 验证正常 JSON 响应仍可解析。
+func TestFetchCDNIPsParsesValidResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":true,"code":200,"msg":"","info":{"v4":[{"ip":"1.2.3.4"},{"ip":"5.6.7.8"}]}}`))
+	}))
+	defer srv.Close()
+
+	ips, err := fetchCDNIPsFromURL(srv.URL)
+	if err != nil {
+		t.Fatalf("expected valid response to parse: %v", err)
+	}
+	if len(ips) != 2 || ips[0] != "1.2.3.4" || ips[1] != "5.6.7.8" {
+		t.Fatalf("unexpected IPs: %v", ips)
+	}
 }
