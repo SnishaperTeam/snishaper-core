@@ -21,3 +21,4 @@ examples/*/rules/
 *.pem
 *.key
 *.crt
+AGENTS.md
