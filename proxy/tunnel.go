@@ -181,7 +181,6 @@ func (p *ProxyServer) handleConnect(w http.ResponseWriter, req *http.Request, ru
 	}
 }
 
-
 // isSelfTarget 判断请求目标地址是否为代理自身监听端口，用于阻止自连死循环。
 // 例如代理监听 127.0.0.1:8080 时，任何发往 127.0.0.1:8080 / localhost:8080 的请求都应被拒绝。
 func (p *ProxyServer) isSelfTarget(host string) bool {
@@ -206,7 +205,10 @@ func (p *ProxyServer) isSelfTarget(host string) bool {
 	}
 
 	selfHost, selfPort := "", ""
-	if h, p_, err := net.SplitHostPort(p.listenAddr); err == nil {
+	p.mu.RLock()
+	listenAddr := p.listenAddr
+	p.mu.RUnlock()
+	if h, p_, err := net.SplitHostPort(listenAddr); err == nil {
 		selfHost, selfPort = h, p_
 	}
 
@@ -235,11 +237,14 @@ func (p *ProxyServer) isSelfTarget(host string) bool {
 	}
 
 	if selfHost == "0.0.0.0" || selfHost == "::" {
-		switch hostOnly {
-		case "127.0.0.1", "::1", "0.0.0.0", "::":
-			return true
+		ip := net.ParseIP(hostOnly)
+		if ip == nil {
+			return false
 		}
-		return false
+		// A wildcard listener accepts every local address, so loopback
+		// variants such as 127.0.0.2 and the machine's own interface IPs all
+		// lead back into the proxy and would recurse until resources run out.
+		return ip.IsLoopback() || ip.IsUnspecified() || isLocalInterfaceIP(ip)
 	}
 
 	if hostOnly == "0.0.0.0" || hostOnly == "::" {
@@ -247,6 +252,28 @@ func (p *ProxyServer) isSelfTarget(host string) bool {
 	}
 
 	return hostOnly == selfHost
+}
+
+// isLocalInterfaceIP reports whether ip is assigned to a local interface, so a
+// wildcard listener is reachable through it.
+func isLocalInterfaceIP(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		switch v := addr.(type) {
+		case *net.IPNet:
+			if v.IP.Equal(ip) {
+				return true
+			}
+		case *net.IPAddr:
+			if v.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // candidateDial 携带单个明文 HTTP 请求的拨号候选与规则，经请求 context
@@ -297,7 +324,10 @@ func (p *ProxyServer) candidateDialTransport() *http.Transport {
 func (p *ProxyServer) handleHTTP(w http.ResponseWriter, req *http.Request, rule Rule) {
 	newReq := req.Clone(req.Context())
 	newReq.RequestURI = ""
-	newReq.Header.Del("Proxy-Connection")
+	// The forwarding hop is a new connection: proxy credentials and any other
+	// hop-by-hop header belong to the client<->proxy hop only. Forwarding them
+	// would leak Proxy-Authorization to arbitrary origins.
+	removeHopByHopHeaders(newReq.Header)
 
 	if newReq.URL.Scheme == "" {
 		if req.TLS != nil {
@@ -347,6 +377,7 @@ func (p *ProxyServer) handleHTTP(w http.ResponseWriter, req *http.Request, rule 
 		}
 		defer resp.Body.Close()
 
+		removeHopByHopHeaders(resp.Header)
 		for key, values := range resp.Header {
 			for _, value := range values {
 				w.Header().Add(key, value)
@@ -397,6 +428,7 @@ func (p *ProxyServer) handleHTTP(w http.ResponseWriter, req *http.Request, rule 
 	}
 	defer resp.Body.Close()
 
+	removeHopByHopHeaders(resp.Header)
 	for key, values := range resp.Header {
 		for _, value := range values {
 			w.Header().Add(key, value)

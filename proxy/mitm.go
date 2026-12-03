@@ -706,7 +706,7 @@ func removeHopByHopHeaders(h http.Header) {
 		}
 	}
 	for _, name := range []string{"Connection", "Keep-Alive", "Proxy-Authenticate",
-		"Proxy-Authorization", "Te", "Trailers", "Transfer-Encoding", "Upgrade"} {
+		"Proxy-Authorization", "Proxy-Connection", "Te", "Trailers", "Transfer-Encoding", "Upgrade"} {
 		h.Del(name)
 	}
 }

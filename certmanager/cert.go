@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SnishaperTeam/snishaper-core/config"
 	"github.com/SnishaperTeam/snishaper-core/atomicfile"
-	"github.com/SnishaperTeam/snishaper-core/openutil"
+	"github.com/SnishaperTeam/snishaper-core/config"
 	"github.com/SnishaperTeam/snishaper-core/log"
+	"github.com/SnishaperTeam/snishaper-core/openutil"
 )
 
 // CertManager manages the embedding application's CA certificate and key used
@@ -258,16 +258,18 @@ func (cm *CertManager) GetCAInstallStatus() CAInstallStatus {
 		InstallHelp: platformInstallHelp(cm.brand),
 	}
 
-	if cm.caCert == nil {
+	cert := cm.GetCACert()
+	if cert == nil {
 		if err := cm.LoadCA(); err != nil {
 			return status
 		}
+		cert = cm.GetCACert()
 	}
-	if cm.caCert == nil {
+	if cert == nil {
 		return status
 	}
 
-	status.Installed = platformCACertInstalled(cm.brand, certThumbprint(cm.caCert))
+	status.Installed = platformCACertInstalled(cm.brand, certThumbprint(cert))
 
 	// Update cache
 	cm.certMu.Lock()
@@ -287,7 +289,7 @@ func certThumbprint(cert *x509.Certificate) string {
 
 // InstallCA installs the CA into the platform trust store after removing older generations.
 func (cm *CertManager) InstallCA() error {
-	if cm.caCert == nil || cm.caKey == nil {
+	if cm.GetCACert() == nil || cm.GetCAKey() == nil {
 		if err := cm.LoadCA(); err != nil {
 			return err
 		}

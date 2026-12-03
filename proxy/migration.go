@@ -24,6 +24,8 @@ import (
 	"unsafe"
 
 	"github.com/SnishaperTeam/snishaper-core/config"
+
+	utls "github.com/refraction-networking/utls"
 )
 
 // ---------------------------------------------------------------------------
@@ -173,6 +175,33 @@ func generateMigrationDummyCert(brand config.Brand) (tls.Certificate, error) {
 // handleMigration – main entry point for migration mode
 // ---------------------------------------------------------------------------
 
+// migrationPeerVerifier verifies the upstream certificate on full (non-resumed)
+// migration handshakes. TLS skips this callback when the session is resumed,
+// where no certificate is sent; a full handshake must still prove the upstream
+// identity or an on-path attacker can impersonate any migrated site.
+func migrationPeerVerifier(realName string, cfg CertVerifyConfig) func([][]byte, [][]*x509.Certificate) error {
+	if cfg.IsZero() {
+		// The SNI is deliberately faked or absent, so only the chain can be
+		// checked against the system roots.
+		cfg = CertVerifyConfig{Mode: "chain_only"}
+	}
+	verify := buildVerifyConnection(realName, cfg)
+	if verify == nil {
+		return nil
+	}
+	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		certs := make([]*x509.Certificate, 0, len(rawCerts))
+		for _, raw := range rawCerts {
+			cert, err := x509.ParseCertificate(raw)
+			if err != nil {
+				return err
+			}
+			certs = append(certs, cert)
+		}
+		return verify(utls.ConnectionState{PeerCertificates: certs})
+	}
+}
+
 func (p *ProxyServer) handleMigration(clientConn net.Conn, host, port string, rule Rule) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -275,8 +304,11 @@ func (p *ProxyServer) handleMigration(clientConn net.Conn, host, port string, ru
 			MinVersion:         tls.VersionTLS12,
 			MaxVersion:         tls.VersionTLS12,
 			ClientSessionCache: cache,
-			// blindtls 约定：会话恢复握手时服务端不发送证书，无证书可校验
-			InsecureSkipVerify: true,
+			// InsecureSkipVerify is required because the SNI is faked, so
+			// normal hostname verification cannot succeed. The callback below
+			// still verifies the chain on every full handshake.
+			InsecureSkipVerify:    true,
+			VerifyPeerCertificate: migrationPeerVerifier(host, rule.CertVerify),
 		}
 
 		rawConn.SetDeadline(time.Now().Add(10 * time.Second))

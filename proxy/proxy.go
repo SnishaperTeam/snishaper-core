@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/SnishaperTeam/snishaper-core/cfpool"
@@ -591,6 +592,16 @@ func NewProxyServer(addr string, opts ...Option) *ProxyServer {
 		conns:      newConnRegistry(),
 	}
 	applyProxyOptions(p, opts)
+
+	// The direct HTTP path resolves names inside net/http, so the request-level
+	// self-target check can be bypassed by a name that resolves to a local
+	// address. Check the resolved socket address before connecting.
+	dialer.Control = func(_, address string, _ syscall.RawConn) error {
+		if p.isSelfTarget(address) {
+			return fmt.Errorf("refusing to dial proxy's own listen address %s", address)
+		}
+		return nil
+	}
 
 	p.dohResolver = dohresolver.NewFailoverResolver(&dohProxyAdapter{p: p}, func() []dohresolver.DNSNode {
 		if p.rules == nil {
