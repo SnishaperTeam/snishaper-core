@@ -229,17 +229,6 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 		StepResults: make([]StepResult, 0),
 	}
 
-	step0Result := t.testDirect(domain, config)
-	result.StepResults = append(result.StepResults, step0Result)
-
-	if step0Result.Success {
-		result.Reachable = true
-		result.Method = MethodDirect
-		result.Delay = step0Result.Delay
-		t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=direct", domain)
-		return result
-	}
-
 	// 停止检查放在探测步骤之间：StopTest 后每个域名最多再花一个探测步骤
 	// 的时间，而不是把全部 tcping/NAT64/ECH 探测跑完。
 	if t.stopped() {
@@ -271,6 +260,11 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 	}
 
 	if bestIP == "" {
+		// TCPing 全部失败（DoH 解析失败或 IP 均不可达）时仍保留最后一步
+		// 直连兜底：直连走系统解析，不依赖 DoH。
+		if t.tryDirectFallback(domain, config, &result) {
+			return result
+		}
 		result.Reachable = false
 		result.Error = "TCPing失败，所有IP不可达"
 		if nat64Attempted {
@@ -376,10 +370,32 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 		}
 	}
 
+	// 所有代理模式均失败：最后兜底直连（真实 SNI 握手）。
+	if t.tryDirectFallback(domain, config, &result) {
+		return result
+	}
+
 	result.Reachable = false
 	result.Error = "所有测试方法均失败"
 	t.log("[DOMAIN] 域名 %s 测试完成: 可达=false, 原因=所有方法失败", domain)
 	return result
+}
+
+// tryDirectFallback 在所有不暴露 SNI 的探测方法失败后，以直连作为最后一步
+// 兜底。直连一旦发出真实 SNI 并触发 RST，线路可能中毒一段时间，因此只应
+// 在其他方法全部失败后再尝试。直连可达意味着无需代理规则，成功时不生成
+// GeneratedRule。
+func (t *Tester) tryDirectFallback(domain string, config TestConfig, result *DomainTestResult) bool {
+	stepResult := t.testDirect(domain, config)
+	result.StepResults = append(result.StepResults, stepResult)
+	if !stepResult.Success {
+		return false
+	}
+	result.Reachable = true
+	result.Method = MethodDirect
+	result.Delay = stepResult.Delay
+	t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=direct", domain)
+	return true
 }
 
 func (t *Tester) testDirect(domain string, config TestConfig) StepResult {

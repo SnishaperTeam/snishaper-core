@@ -1,10 +1,11 @@
 // Package evolution 提供规则进化（rule evolution）能力：对目标域名使用多种
 // 代理模式探测可达性，并依据探测结果生成临时站点分组规则。
 //
-// 探测主体是 Tester：先直连，失败后做 TCPing（必要时回退到 NAT64 映射地址），
-// 再按域名类型分流——Cloudflare 域名依次尝试 ECH、QUIC、TLS 分片，常规域名
-// 依次尝试域前置、TLS 分片、QUIC。命中的方法经 GenerateRule 生成 TempRule，
-// 由 ToSiteGroup 转换为应用侧站点分组配置。
+// 探测主体是 Tester：先做 TCPing（必要时回退到 NAT64 映射地址），再按域名
+// 类型分流——Cloudflare 域名依次尝试 ECH、QUIC、TLS 分片，常规域名依次尝试
+// 域前置、TLS 分片、QUIC；全部失败后才以直连（真实 SNI）兜底，避免真实 SNI
+// 提前暴露导致线路中毒、殃及后续探测。命中的方法经 GenerateRule 生成
+// TempRule，由 ToSiteGroup 转换为应用侧站点分组配置。
 package evolution
 
 import (
