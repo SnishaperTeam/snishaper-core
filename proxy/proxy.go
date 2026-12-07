@@ -122,6 +122,14 @@ type FragmentConfig struct {
 	PaddingLen   *int  `json:"padding_len,omitempty"`
 	TrailingDot  *bool `json:"trailing_dot,omitempty"`
 	HideSNI      *bool `json:"hide_sni,omitempty"`
+	// Randomize re-rolls the numeric parameters (records / segments /
+	// interval) once per pseudo-random time window, so the fragmentation
+	// fingerprint keeps changing without manual edits.
+	Randomize *bool `json:"randomize,omitempty"`
+	// RandomMinSecs / RandomMaxSecs bound the re-roll window length in
+	// seconds; unset values fall back to 30 / 300.
+	RandomMinSecs int `json:"random_min_secs,omitempty"`
+	RandomMaxSecs int `json:"random_max_secs,omitempty"`
 }
 
 // ModMinorVerEnabled reports whether TLS minor-version modification is on.
@@ -167,6 +175,12 @@ func (c FragmentConfig) TrailingDotEnabled() bool {
 // HideSNIEnabled reports whether the server_name extension is removed.
 func (c FragmentConfig) HideSNIEnabled() bool {
 	return c.HideSNI != nil && *c.HideSNI
+}
+
+// RandomizeEnabled reports whether the numeric fragmentation parameters are
+// re-rolled once per pseudo-random time window.
+func (c FragmentConfig) RandomizeEnabled() bool {
+	return c.Randomize != nil && *c.Randomize
 }
 
 // Interval returns the delay between fragmented records.

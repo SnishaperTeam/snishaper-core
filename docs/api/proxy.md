@@ -676,21 +676,26 @@ type SiteGroup struct {
 
 ```go
 type FragmentConfig struct {
-	NumRecords   int   `json:"num_records"`
-	NumSegments  int   `json:"num_segments"`
-	IntervalMs   *int  `json:"interval_ms,omitempty"`
-	ModMinorVer  *bool `json:"mod_minor_ver,omitempty"`
-	OOB          *bool `json:"oob,omitempty"`
-	OOBEx        *bool `json:"oob_ex,omitempty"`
-	HeaderSplit  *bool `json:"header_split,omitempty"`
-	AltRecordVer *bool `json:"alt_record_ver,omitempty"`
-	PaddingLen   *int  `json:"padding_len,omitempty"`
-	TrailingDot  *bool `json:"trailing_dot,omitempty"`
-	HideSNI      *bool `json:"hide_sni,omitempty"`
+	NumRecords    int   `json:"num_records"`
+	NumSegments   int   `json:"num_segments"`
+	IntervalMs    *int  `json:"interval_ms,omitempty"`
+	ModMinorVer   *bool `json:"mod_minor_ver,omitempty"`
+	OOB           *bool `json:"oob,omitempty"`
+	OOBEx         *bool `json:"oob_ex,omitempty"`
+	HeaderSplit   *bool `json:"header_split,omitempty"`
+	AltRecordVer  *bool `json:"alt_record_ver,omitempty"`
+	PaddingLen    *int  `json:"padding_len,omitempty"`
+	TrailingDot   *bool `json:"trailing_dot,omitempty"`
+	HideSNI       *bool `json:"hide_sni,omitempty"`
+	Randomize     *bool `json:"randomize,omitempty"`
+	RandomMinSecs int   `json:"random_min_secs,omitempty"`
+	RandomMaxSecs int   `json:"random_max_secs,omitempty"`
 }
 ```
 
 `FragmentConfig` 持有 TLS 记录分片设置。注意各开关的 nil 语义不同：`ModMinorVer` 为 nil 时视为**开启**，其余开关 nil 时视为关闭。
+
+开启 `Randomize` 后，数值参数（记录段数、TCP 分段数、发送间隔）会在每个伪随机时间窗内自动重掷一次：窗口长度在 `[RandomMinSecs, RandomMaxSecs]` 秒内伪随机取值（未设置时默认 30–300 秒，硬上限 86400）。同一窗口内所有连接使用相同参数组合，窗口切换时重新随机，无需任何持久化状态。随机下限有安全保护：记录段数不会低于 2（单条记录等于不分片），tcp-only 配置（记录段数为 1）保持记录段数固定只随机其余参数；发送间隔不会低于配置值的一半（间隔过小分片会重新合并成单个 TCP 段，SNI 会泄露）。
 
 ```go
 func DefaultFragmentConfig() FragmentConfig
@@ -719,6 +724,7 @@ if err := rm.SetFragmentConfig(cfg); err != nil {
 | `HideSNIEnabled` | `func (c FragmentConfig) HideSNIEnabled() bool` | 是否移除 server_name 扩展 |
 | `Interval` | `func (c FragmentConfig) Interval() time.Duration` | 分片记录间的发送延迟；`IntervalMs` 为 nil 时取 `tlsfrag.DefaultTLSRFSendInterval` |
 | `IntervalMillis` | `func (c FragmentConfig) IntervalMillis() int` | 记录间延迟的毫秒值（nil 时取默认值的毫秒数） |
+| `RandomizeEnabled` | `func (c FragmentConfig) RandomizeEnabled() bool` | 数值分片参数是否按伪随机时间窗自动重掷 |
 
 ### QUICRewriteConfig（QUIC Initial 重写）
 

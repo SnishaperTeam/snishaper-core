@@ -185,3 +185,85 @@ func TestFragmentConfig_RoundTripPreservesValues(t *testing.T) {
 		t.Fatalf("round trip lost values: in=%+v out=%+v", in, out)
 	}
 }
+
+func TestRollFragmentConfig_DisabledIsIdentity(t *testing.T) {
+	in := normalizeFragmentConfig(FragmentConfig{NumRecords: 4, NumSegments: 3, IntervalMs: intPtr(50)})
+	got := rollFragmentConfig(in, time.Now())
+	if got.NumRecords != in.NumRecords || got.NumSegments != in.NumSegments || got.IntervalMillis() != in.IntervalMillis() {
+		t.Fatalf("randomize off must not touch numeric params: in=%+v got=%+v", in, got)
+	}
+}
+
+func TestRollFragmentConfig_DeterministicWithinWindow(t *testing.T) {
+	in := normalizeFragmentConfig(FragmentConfig{
+		NumRecords: 8, NumSegments: 16, IntervalMs: intPtr(100),
+		Randomize: boolPtr(true), RandomMinSecs: 30, RandomMaxSecs: 300,
+	})
+	now := time.Date(2026, 12, 7, 12, 0, 3, 0, time.UTC)
+	a := rollFragmentConfig(in, now)
+	b := rollFragmentConfig(in, now.Add(10*time.Second))
+	if a.NumRecords != b.NumRecords || a.NumSegments != b.NumSegments || a.IntervalMillis() != b.IntervalMillis() {
+		t.Fatalf("same window must roll identically: a=%+v b=%+v", a, b)
+	}
+	if a.NumRecords < 2 || a.NumRecords > 8 {
+		t.Errorf("records out of range: %d", a.NumRecords)
+	}
+	if a.NumSegments < 1 || a.NumSegments > 16 {
+		t.Errorf("segments out of range: %d", a.NumSegments)
+	}
+	if ms := a.IntervalMillis(); ms < 50 || ms > 100 {
+		t.Errorf("interval out of [half, max]: %d", ms)
+	}
+}
+
+func TestRollFragmentConfig_VariesAcrossWindows(t *testing.T) {
+	in := normalizeFragmentConfig(FragmentConfig{
+		NumRecords: 8, NumSegments: 16, IntervalMs: intPtr(100),
+		Randomize: boolPtr(true), RandomMinSecs: 1, RandomMaxSecs: 2,
+	})
+	seen := map[int]int{}
+	for i := 0; i < 200; i++ {
+		rolled := rollFragmentConfig(in, time.Unix(int64(i)*3, 0))
+		seen[rolled.NumRecords]++
+	}
+	if len(seen) < 3 {
+		t.Fatalf("records never varied across windows: %v", seen)
+	}
+}
+
+func TestRollFragmentConfig_TcpOnlyKeepsSingleRecord(t *testing.T) {
+	in := normalizeFragmentConfig(FragmentConfig{
+		NumRecords: 1, NumSegments: 16, IntervalMs: intPtr(100),
+		Randomize: boolPtr(true),
+	})
+	for i := 0; i < 50; i++ {
+		rolled := rollFragmentConfig(in, time.Unix(int64(i)*61, 0))
+		if rolled.NumRecords != 1 {
+			t.Fatalf("tcp-only config must keep records=1, got %d", rolled.NumRecords)
+		}
+		if rolled.NumSegments < 1 || rolled.NumSegments > 16 {
+			t.Fatalf("segments out of range: %d", rolled.NumSegments)
+		}
+	}
+}
+
+func TestRollFragmentConfig_WindowBoundsClamped(t *testing.T) {
+	cases := []struct {
+		name             string
+		minSecs, maxSecs int
+		wantMin, wantMax int
+	}{
+		{"defaults", 0, 0, fragmentRandomWindowDefMinSecs, fragmentRandomWindowDefMaxSecs},
+		{"max below min falls back then clamps to min", 1000, 5, 1000, 1000},
+		{"cap at one day", 1, 999999, 1, fragmentRandomWindowMaxCapSecs},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := FragmentConfig{RandomMinSecs: c.minSecs, RandomMaxSecs: c.maxSecs}
+			gotMin, gotMax := cfg.randomWindowBounds()
+			if gotMin != c.wantMin || gotMax != c.wantMax {
+				t.Fatalf("bounds = [%d, %d], want [%d, %d]", gotMin, gotMax, c.wantMin, c.wantMax)
+			}
+		})
+	}
+}
