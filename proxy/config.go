@@ -47,6 +47,9 @@ type ImportSummary struct {
 }
 
 // ExportConfig serializes the current rules and settings to a JSON string.
+// The "mitm" / "transparent" sections are embedded as nested JSON objects
+// (standard JSON), not escaped JSON strings; ImportConfigWithSummary accepts
+// both forms.
 func (rm *RuleManager) ExportConfig() (string, error) {
 	var mitmRules, transRules []ConfigRule
 
@@ -84,23 +87,19 @@ func (rm *RuleManager) ExportConfig() (string, error) {
 	result["exported"] = time.Now().Format("2006-01-02 15:04:05")
 
 	if len(mitmRules) > 0 {
-		mitmConfig := ConfigFile{
+		result["mitm"] = ConfigFile{
 			Version: "1.0",
 			Type:    "mitm",
 			Rules:   mitmRules,
 		}
-		mitmJSON, _ := json.MarshalIndent(mitmConfig, "", "  ")
-		result["mitm"] = string(mitmJSON)
 	}
 
 	if len(transRules) > 0 {
-		transConfig := ConfigFile{
+		result["transparent"] = ConfigFile{
 			Version: "1.0",
 			Type:    "transparent",
 			Rules:   transRules,
 		}
-		transJSON, _ := json.MarshalIndent(transConfig, "", "  ")
-		result["transparent"] = string(transJSON)
 	}
 
 	output, err := json.MarshalIndent(result, "", "  ")
