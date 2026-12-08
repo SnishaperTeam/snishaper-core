@@ -445,21 +445,39 @@ func (t *Tester) testTCPing(domain string, config TestConfig) (StepResult, []str
 	t.log("[TCP-PING] 开始TCPing测试: %s", domain)
 	start := time.Now()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	ips, err := t.dohResolver.ResolveIPAddrs(ctx, domain)
-	if err != nil {
-		t.log("[TCP-PING] DNS解析失败: %s, 错误: %v", domain, err)
-		return StepResult{
-			StepName:  "tcp_ping",
-			Success:   false,
-			Error:     fmt.Sprintf("DNS解析失败: %v", err),
-			Timestamp: start,
-		}, nil, ""
+	var ips []net.IP
+	if len(config.CandidateIPs) > 0 {
+		// 手动指定的候选 IP：跳过 DNS 解析，直接探测（无效条目忽略）。
+		for _, raw := range config.CandidateIPs {
+			if ip := net.ParseIP(strings.TrimSpace(raw)); ip != nil {
+				ips = append(ips, ip)
+			}
+		}
+		if len(ips) == 0 {
+			t.log("[TCP-PING] 候选IP列表为空或格式无效: %s, 原始列表: %v", domain, config.CandidateIPs)
+			return StepResult{
+				StepName:  "tcp_ping",
+				Success:   false,
+				Error:     "候选IP列表为空或格式无效",
+				Timestamp: start,
+			}, nil, ""
+		}
+		t.log("[TCP-PING] 使用手动指定IP: %s, IP列表: %v", domain, ips)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ips, err := t.dohResolver.ResolveIPAddrs(ctx, domain)
+		cancel()
+		if err != nil {
+			t.log("[TCP-PING] DNS解析失败: %s, 错误: %v", domain, err)
+			return StepResult{
+				StepName:  "tcp_ping",
+				Success:   false,
+				Error:     fmt.Sprintf("DNS解析失败: %v", err),
+				Timestamp: start,
+			}, nil, ""
+		}
+		t.log("[TCP-PING] 使用内置DNS解析: %s, IP列表: %v", domain, ips)
 	}
-
-	t.log("[TCP-PING] 使用内置DNS解析: %s, IP列表: %v", domain, ips)
 
 	var successIPs []string
 	var bestIP string

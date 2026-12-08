@@ -88,6 +88,10 @@ type TestConfig struct {
 	DomainFrontingSNIs []string      `json:"domain_fronting_snis"`
 	Timeout            time.Duration `json:"timeout"`
 	Concurrency        int           `json:"concurrency"`
+	// CandidateIPs 非空时，测试跳过 DNS 解析，直接对这些候选 IP 做 TCPing
+	// （无效条目忽略；不匹配 EnableIPv6 的地址族也会被过滤）。用于人工编辑
+	// 或随机生成的 IP 列表测试。列表对任务内所有域名生效。
+	CandidateIPs []string `json:"candidate_ips,omitempty"`
 }
 
 // DefaultTestConfig 返回默认测试配置：不启用 IPv6，域前置 SNI 为
