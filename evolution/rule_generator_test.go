@@ -50,6 +50,7 @@ func TestToSiteGroupMatchesRulesConfigSchema(t *testing.T) {
 	rule.UseCFPool = true
 	rule.NAT64Enabled = true
 	rule.NAT64ProfileID = "nat64-cf"
+	rule.Upstreams = []string{"140.82.112.3"}
 
 	raw, err := json.Marshal(rule.ToSiteGroup())
 	if err != nil {
@@ -79,6 +80,9 @@ func TestToSiteGroupMatchesRulesConfigSchema(t *testing.T) {
 	if !group.NAT64Enabled || group.NAT64ProfileID != "nat64-cf" {
 		t.Errorf("nat64 = %v/%q, want true/nat64-cf", group.NAT64Enabled, group.NAT64ProfileID)
 	}
+	if len(group.Upstreams) != 1 || group.Upstreams[0] != "140.82.112.3" {
+		t.Errorf("upstreams = %v, want [140.82.112.3]", group.Upstreams)
+	}
 	if len(group.Domains) != 1 || group.Domains[0] != "api.github.com" {
 		t.Errorf("domains = %v, want [api.github.com]", group.Domains)
 	}
@@ -90,7 +94,7 @@ func TestToSiteGroupOmitsEmptyOptionalFields(t *testing.T) {
 	rule := GenerateRule("example.com", MethodTLSFragment, "", false)
 	group := rule.ToSiteGroup()
 
-	for _, key := range []string{"sni_fake", "ech_enabled", "ech_profile_id", "nat64_enabled", "nat64_profile_id", "use_cf_pool"} {
+	for _, key := range []string{"sni_fake", "ech_enabled", "ech_profile_id", "nat64_enabled", "nat64_profile_id", "use_cf_pool", "upstreams"} {
 		if _, ok := group[key]; ok {
 			t.Errorf("unexpected key %q in generated site group", key)
 		}

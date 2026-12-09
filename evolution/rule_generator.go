@@ -75,6 +75,13 @@ func (r *TempRule) ToSiteGroup() map[string]interface{} {
 		siteGroup["nat64_profile_id"] = r.NAT64ProfileID
 	}
 
+	// 探测成功的 IP 写入 upstreams：不带 upstream 的规则依赖运行时 DNS 解析，
+	// 而查询到的 IP 可能已失效。NAT64 场景下写入的是映射前的原始 IPv4，
+	// 拨号时由 nat64 配置负责映射。用户可在规则页自行删改。
+	if len(r.Upstreams) > 0 {
+		siteGroup["upstreams"] = append([]string(nil), r.Upstreams...)
+	}
+
 	return siteGroup
 }
 

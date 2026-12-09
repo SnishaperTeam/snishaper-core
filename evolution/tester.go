@@ -87,7 +87,8 @@ func (t *Tester) MarkRuleApplied(ruleID string) bool {
 }
 
 // StartTest 异步启动一次测试任务并立即返回任务快照。已有任务处于运行状态时
-// 返回错误；启动时会清空历史结果与临时规则，避免长时间运行导致内存增长。
+// 返回错误。历史结果与临时规则在实例内保留（同 ID 的临时规则被新结果覆盖），
+// 便于多次测试之间对比不同 IP 的结果。
 func (t *Tester) StartTest(domains []string, config TestConfig) (*TestTask, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -95,10 +96,6 @@ func (t *Tester) StartTest(domains []string, config TestConfig) (*TestTask, erro
 	if t.currentTask != nil && t.currentTask.Status == StatusRunning {
 		return nil, fmt.Errorf("测试任务正在运行中")
 	}
-
-	// Clear historical data to prevent memory leak
-	t.allResults = t.allResults[:0]
-	t.tempRules = make(map[string]*TempRule)
 
 	task := &TestTask{
 		ID:        fmt.Sprintf("task-%d", time.Now().Unix()),
@@ -236,9 +233,10 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 		return result
 	}
 
-	step1Result, resolvedIPs, bestIP := t.testTCPing(domain, config)
+	step1Result, resolvedIPs, successIPs, bestIP := t.testTCPing(domain, config)
 	result.StepResults = append(result.StepResults, step1Result)
 	result.ResolvedIPs = resolvedIPs
+	result.SuccessIPs = successIPs
 	result.BestIP = bestIP
 
 	// NAT64 回退：tcping 直连全部失败时不直接判定不可达，而是把解析出的 IPv4
@@ -247,17 +245,25 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 	nat64Attempted := false
 	nat64ProfileID := ""
 	if !step1Result.Success && config.EnableIPv6 {
-		if nat64Step, nat64IP, profileID := t.tryNAT64Fallback(domain, resolvedIPs, config); nat64Step != nil {
+		if nat64Step, nat64Source, nat64Mapped, profileID := t.tryNAT64Fallback(domain, resolvedIPs, config); nat64Step != nil {
 			nat64Attempted = true
 			result.StepResults = append(result.StepResults, *nat64Step)
 			if nat64Step.Success {
-				bestIP = nat64IP
+				bestIP = nat64Mapped
 				nat64ProfileID = profileID
-				result.BestIP = nat64IP
-				t.log("[DOMAIN] 域名 %s NAT64回退成功: 映射IP=%s profile=%s", domain, nat64IP, profileID)
+				result.BestIP = nat64Mapped
+				// 规则与结果展示使用映射前的原始 IPv4：拨号时由 nat64 配置
+				// 重新映射，直接固化映射地址会因前缀变化而失效。
+				result.NAT64SourceIP = nat64Source
+				result.SuccessIPs = []string{nat64Source}
+				t.log("[DOMAIN] 域名 %s NAT64回退成功: 原始IP=%s, 映射IP=%s, profile=%s", domain, nat64Source, nat64Mapped, profileID)
 			}
 		}
 	}
+
+	// 生成规则固定的 upstream：直连探测成功的全部 IP；NAT64 回退成功时为
+	// 映射前的原始 IPv4。
+	ruleUpstreams := result.SuccessIPs
 
 	if bestIP == "" {
 		// TCPing 全部失败（DoH 解析失败或 IP 均不可达）时仍保留最后一步
@@ -293,6 +299,7 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			result.Method = MethodECH
 			result.Delay = step5Result.Delay
 			result.GeneratedRule = GenerateRule(domain, MethodECH, "", true)
+			result.GeneratedRule.Upstreams = ruleUpstreams
 			result.GeneratedRule.UseCFPool = true
 			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
 			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=ech (已开启cfpool)", domain)
@@ -307,6 +314,7 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			result.Method = MethodQUIC
 			result.Delay = step6Result.Delay
 			result.GeneratedRule = GenerateRule(domain, MethodQUIC, "", false)
+			result.GeneratedRule.Upstreams = ruleUpstreams
 			result.GeneratedRule.UseCFPool = true
 			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
 			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=quic (已开启cfpool)", domain)
@@ -321,6 +329,7 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			result.Method = MethodTLSFragment
 			result.Delay = step3Result.Delay
 			result.GeneratedRule = GenerateRule(domain, MethodTLSFragment, "", false)
+			result.GeneratedRule.Upstreams = ruleUpstreams
 			result.GeneratedRule.UseCFPool = true
 			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
 			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=tls_fragment (已开启cfpool)", domain)
@@ -338,6 +347,7 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			result.Method = MethodDomainFronting
 			result.Delay = step2Result.Delay
 			result.GeneratedRule = GenerateRule(domain, MethodDomainFronting, sni, false)
+			result.GeneratedRule.Upstreams = ruleUpstreams
 			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
 			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=domain_fronting", domain)
 			return result
@@ -351,6 +361,7 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			result.Method = MethodTLSFragment
 			result.Delay = step3Result.Delay
 			result.GeneratedRule = GenerateRule(domain, MethodTLSFragment, "", false)
+			result.GeneratedRule.Upstreams = ruleUpstreams
 			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
 			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=tls_fragment", domain)
 			return result
@@ -364,6 +375,7 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			result.Method = MethodQUIC
 			result.Delay = step6Result.Delay
 			result.GeneratedRule = GenerateRule(domain, MethodQUIC, "", false)
+			result.GeneratedRule.Upstreams = ruleUpstreams
 			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
 			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=quic", domain)
 			return result
@@ -441,7 +453,7 @@ func (t *Tester) testDirect(domain string, config TestConfig) StepResult {
 	}
 }
 
-func (t *Tester) testTCPing(domain string, config TestConfig) (StepResult, []string, string) {
+func (t *Tester) testTCPing(domain string, config TestConfig) (StepResult, []string, []string, string) {
 	t.log("[TCP-PING] 开始TCPing测试: %s", domain)
 	start := time.Now()
 
@@ -460,7 +472,7 @@ func (t *Tester) testTCPing(domain string, config TestConfig) (StepResult, []str
 				Success:   false,
 				Error:     "候选IP列表为空或格式无效",
 				Timestamp: start,
-			}, nil, ""
+			}, nil, nil, ""
 		}
 		t.log("[TCP-PING] 使用手动指定IP: %s, IP列表: %v", domain, ips)
 	} else {
@@ -474,28 +486,54 @@ func (t *Tester) testTCPing(domain string, config TestConfig) (StepResult, []str
 				Success:   false,
 				Error:     fmt.Sprintf("DNS解析失败: %v", err),
 				Timestamp: start,
-			}, nil, ""
+			}, nil, nil, ""
 		}
 		t.log("[TCP-PING] 使用内置DNS解析: %s, IP列表: %v", domain, ips)
+	}
+
+	// Respect the "启用 IPv6" option: when disabled, only IPv4 candidates
+	// are probed (ResolveIPAddrs returns both A and AAAA records).
+	candidates := make([]net.IP, 0, len(ips))
+	for _, ip := range ips {
+		if !config.EnableIPv6 && ip.To4() == nil {
+			continue
+		}
+		candidates = append(candidates, ip)
+	}
+
+	// 并发探测：IP 较多时串行 tcping 过慢（每个 IP 最多 8 次拨号）。
+	// 固定 8 并发（候选不足时取候选数），结果按输入顺序收集，最优 IP 按延迟选出。
+	pings := make([]TCPingResult, len(candidates))
+	if len(candidates) > 0 {
+		workers := 8
+		if workers > len(candidates) {
+			workers = len(candidates)
+		}
+		sem := make(chan struct{}, workers)
+		var wg sync.WaitGroup
+		for i, ip := range candidates {
+			wg.Add(1)
+			go func(idx int, ipStr string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				pings[idx] = t.tcpingIP(ipStr, config)
+			}(i, ip.String())
+		}
+		wg.Wait()
 	}
 
 	var successIPs []string
 	var bestIP string
 	var bestDelay time.Duration
-
-	for _, ip := range ips {
-		// Respect the "启用 IPv6" option: when disabled, only IPv4 candidates
-		// are probed (ResolveIPAddrs returns both A and AAAA records).
-		if !config.EnableIPv6 && ip.To4() == nil {
+	for _, ping := range pings {
+		if !ping.Success {
 			continue
 		}
-		pingResult := t.tcpingIP(ip.String(), config)
-		if pingResult.Success {
-			successIPs = append(successIPs, ip.String())
-			if bestIP == "" || pingResult.Delay < bestDelay {
-				bestIP = ip.String()
-				bestDelay = pingResult.Delay
-			}
+		successIPs = append(successIPs, ping.IP)
+		if bestIP == "" || ping.Delay < bestDelay {
+			bestIP = ping.IP
+			bestDelay = ping.Delay
 		}
 	}
 
@@ -506,16 +544,16 @@ func (t *Tester) testTCPing(domain string, config TestConfig) (StepResult, []str
 			Success:   false,
 			Error:     "所有IP不可达",
 			Timestamp: start,
-		}, ipsToStrings(ips), ""
+		}, ipsToStrings(ips), nil, ""
 	}
 
-	t.log("[TCP-PING] TCPing测试完成: %s, 最优IP: %s, 延迟: %v", domain, bestIP, bestDelay)
+	t.log("[TCP-PING] TCPing测试完成: %s, 成功IP: %d个, 最优IP: %s, 延迟: %v", domain, len(successIPs), bestIP, bestDelay)
 	return StepResult{
 		StepName:  "tcp_ping",
 		Success:   true,
 		Delay:     bestDelay,
 		Timestamp: start,
-	}, ipsToStrings(ips), bestIP
+	}, ipsToStrings(ips), successIPs, bestIP
 }
 
 func (t *Tester) tcpingIP(ip string, config TestConfig) TCPingResult {
@@ -773,8 +811,9 @@ func (t *Tester) testWithRule(domain string, ip string, rule proxy.Rule, config 
 
 // tryNAT64Fallback 在 tcping 直连全部失败后，把解析出的 IPv4 候选逐个映射为
 // NAT64 地址并重新探测。逐个尝试所有已配置的 NAT64 profile，返回最先成功的
-// profile 及映射后的地址。没有任何可用 profile / 全部失败时返回 nil / 失败步骤。
-func (t *Tester) tryNAT64Fallback(domain string, resolvedIPs []string, cfg TestConfig) (*StepResult, string, string) {
+// 映射前原始 IPv4、映射后地址及 profile。没有任何可用 profile / 全部失败时
+// 返回 nil / 失败步骤。
+func (t *Tester) tryNAT64Fallback(domain string, resolvedIPs []string, cfg TestConfig) (*StepResult, string, string, string) {
 	var v4IPs []string
 	for _, ipStr := range resolvedIPs {
 		ip := net.ParseIP(ipStr)
@@ -783,7 +822,7 @@ func (t *Tester) tryNAT64Fallback(domain string, resolvedIPs []string, cfg TestC
 		}
 	}
 	if len(v4IPs) == 0 {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 
 	profiles := t.ruleManager.GetNAT64Profiles()
@@ -807,7 +846,7 @@ func (t *Tester) tryNAT64Fallback(domain string, resolvedIPs []string, cfg TestC
 					Success:   true,
 					Delay:     ping.Delay,
 					Timestamp: start,
-				}, mapped, profile.ID
+				}, ipStr, mapped, profile.ID
 			}
 		}
 	}
@@ -818,7 +857,7 @@ func (t *Tester) tryNAT64Fallback(domain string, resolvedIPs []string, cfg TestC
 		Success:   false,
 		Error:     "NAT64映射后所有IP仍不可达",
 		Timestamp: start,
-	}, "", ""
+	}, "", "", ""
 }
 
 // applyNAT64ToRule 给测试/生成的规则绑定 NAT64 配置，后续拨号时

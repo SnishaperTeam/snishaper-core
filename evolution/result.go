@@ -52,12 +52,19 @@ type StepResult struct {
 }
 
 // DomainTestResult 是单个域名的完整测试结果，包含各步骤明细与生成的规则。
+// SuccessIPs 是 tcping 探测成功的全部 IP（保持输入顺序）。直连探测成功时即
+// 候选列表中的原始地址；NAT64 回退成功时为映射前的原始 IPv4（可直接写入规则
+// upstream，由 nat64 配置在拨号时映射）。
+// NAT64SourceIP 仅在 NAT64 回退成功时非空，记录映射前的原始 IPv4；
+// 此时 BestIP 是 NAT64 映射地址，规则 upstream 应使用该原始 IPv4。
 type DomainTestResult struct {
 	Domain        string        `json:"domain"`
 	Reachable     bool          `json:"reachable"`
 	Method        TestMethod    `json:"method,omitempty"`
 	ResolvedIPs   []string      `json:"resolved_ips,omitempty"`
 	BestIP        string        `json:"best_ip,omitempty"`
+	SuccessIPs    []string      `json:"success_ips,omitempty"`
+	NAT64SourceIP string        `json:"nat64_source_ip,omitempty"`
 	IsCloudflare  bool          `json:"is_cloudflare"`
 	Delay         time.Duration `json:"delay"`
 	Error         string        `json:"error,omitempty"`
@@ -80,6 +87,10 @@ type TempRule struct {
 	UseCFPool      bool       `json:"use_cf_pool"`
 	NAT64Enabled   bool       `json:"nat64_enabled"`
 	NAT64ProfileID string     `json:"nat64_profile_id,omitempty"`
+	// Upstreams 写入站点组的 upstreams 字段：探测成功的 IP 列表。应用后
+	// 拨号优先使用这些地址，不依赖可能已被屏蔽的 DNS 解析结果；用户可在
+	// 规则页自行删改。
+	Upstreams []string `json:"upstreams,omitempty"`
 }
 
 // TestConfig 控制一次测试任务的行为（IPv6、域前置 SNI 列表、超时与并发）。
