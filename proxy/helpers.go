@@ -78,8 +78,13 @@ func dedupeDialCandidates(candidates []string) []string {
 
 func normalizeDNSMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "", "system":
+	case "":
 		return ""
+	case "system":
+		// "system" 是显式合法值：规则要求用系统 DNS 解析（关闭 DoH，
+		// resolveDomainCandidates 的 system 分支）。不能归一化成 ""——
+		// 那是"默认走 DoH"，语义相反（issue #231/#233）。
+		return "system"
 	case "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only":
 		return strings.ToLower(strings.TrimSpace(mode))
 	default:

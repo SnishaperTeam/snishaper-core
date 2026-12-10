@@ -179,3 +179,28 @@ func TestOrderIPsByDNSMode(t *testing.T) {
 		})
 	}
 }
+
+// TestNormalizeDNSMode pins the accepted dns_mode vocabulary. "system" must
+// survive normalization: it is the per-rule "disable DoH, use system DNS"
+// switch consumed by resolveDomainCandidates — normalizing it to "" would
+// silently re-enable DoH (issues #231/#233).
+func TestNormalizeDNSMode(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"system", "system"},
+		{"  System ", "system"},
+		{"prefer_ipv4", "prefer_ipv4"},
+		{"prefer_ipv6", "prefer_ipv6"},
+		{"ipv4_only", "ipv4_only"},
+		{"ipv6_only", "ipv6_only"},
+		{"dns-over-smoke-signal", ""},
+	}
+	for _, tt := range tests {
+		if got := normalizeDNSMode(tt.in); got != tt.want {
+			t.Errorf("normalizeDNSMode(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
