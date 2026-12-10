@@ -345,6 +345,7 @@ type SettingsConfig struct {
 	IPPools                       []IPPoolConfig    `json:"ip_pools,omitempty"`
 	MigrationEnabled              *bool             `json:"migration_enabled,omitempty"`
 	MigrationServer               string            `json:"migration_server,omitempty"`
+	DefaultDNSMode                string            `json:"default_dns_mode,omitempty"` // "" = DoH（默认）；"system" = 未命中规则的直连流量用系统 DNS
 	UpdateChannel                 string            `json:"update_channel,omitempty"`
 	DownloadSource                string            `json:"download_source,omitempty"`
 	CustomDownloadSource          string            `json:"custom_download_source,omitempty"`

@@ -204,3 +204,55 @@ func TestNormalizeDNSMode(t *testing.T) {
 		}
 	}
 }
+
+// TestDefaultDNSModeSetting pins the DNS-settings switch for unmatched
+// (default direct) traffic: "system" survives load, is carried by the
+// default direct rule, and round-trips through save/load.
+func TestDefaultDNSModeSetting(t *testing.T) {
+	dir := t.TempDir()
+	rulesPath, settingsPath := seedConfigPair(t, dir,
+		`{"site_groups":[{"id":"g1","name":"one","mode":"direct","domains":["matched.example"],"enabled":true,"website":"https://matched.example"}],"upstreams":[]}`,
+		`{"listen_port":"8080","default_dns_mode":"system"}`)
+
+	rm := NewRuleManager(settingsPath, rulesPath)
+	if _, err := rm.LoadConfigWithMigration(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := rm.GetDefaultDNSMode(); got != "system" {
+		t.Fatalf("GetDefaultDNSMode() = %q, want %q", got, "system")
+	}
+
+	rule, _, _ := rm.matchRuleDetailed("unmatched.example", "", "", false, false)
+	if rule.Mode != "direct" || rule.DNSMode != "system" {
+		t.Fatalf("default rule = %+v, want mode=direct dns_mode=system", rule)
+	}
+
+	// 已命中规则的 dns_mode 不受全局默认影响。
+	rule, _, _ = rm.matchRuleDetailed("matched.example", "", "", false, false)
+	if rule.DNSMode == "system" && rule.SiteID != "g1" {
+		t.Fatalf("matched rule must not inherit the global default dns mode: %+v", rule)
+	}
+
+	if err := rm.SetDefaultDNSMode(""); err != nil {
+		t.Fatalf("SetDefaultDNSMode(\"\"): %v", err)
+	}
+	if got := rm.GetDefaultDNSMode(); got != "" {
+		t.Fatalf("after clear, GetDefaultDNSMode() = %q, want %q", got, "")
+	}
+	rule, _, _ = rm.matchRuleDetailed("unmatched.example", "", "", false, false)
+	if rule.DNSMode != "" {
+		t.Fatalf("default rule after clear = %+v, want empty dns_mode", rule)
+	}
+
+	// 回写后重新加载仍生效（持久化往返）。
+	if err := rm.SetDefaultDNSMode("system"); err != nil {
+		t.Fatalf("SetDefaultDNSMode(\"system\"): %v", err)
+	}
+	rm2 := NewRuleManager(settingsPath, rulesPath)
+	if _, err := rm2.LoadConfigWithMigration(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := rm2.GetDefaultDNSMode(); got != "system" {
+		t.Fatalf("after reload, GetDefaultDNSMode() = %q, want %q", got, "system")
+	}
+}

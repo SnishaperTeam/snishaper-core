@@ -56,6 +56,7 @@ type RuleManager struct {
 	appearanceMode       string
 	migrationEnabled     bool
 	migrationServer      string
+	defaultDNSMode       string
 	updateChannel        string
 	downloadSource       string
 	customDownloadSource string
@@ -398,6 +399,7 @@ func (r *RuleManager) matchRuleDetailed(host, mode, process string, collect, emi
 	autoRouter := r.autoRouter
 	autoMode := r.autoRoutingConfig.Mode
 	routerDebug := r.routerDebug
+	defaultDNSMode := r.defaultDNSMode
 	r.mu.RUnlock()
 
 	// 如果命中了特定规则
@@ -433,7 +435,8 @@ func (r *RuleManager) matchRuleDetailed(host, mode, process string, collect, emi
 		}
 	}
 
-	// 未命中任何规则，走直连
+	// 未命中任何规则，走直连。DNSMode 取用户在 DNS 设置里配置的
+	// 默认解析方式（"" = DoH，"system" = 系统 DNS）。
 	if r.routerDebug {
 		r.logf("[Router] %s -> direct (Default)", host)
 	}
@@ -443,6 +446,7 @@ func (r *RuleManager) matchRuleDetailed(host, mode, process string, collect, emi
 	return Rule{
 		Mode:    "direct",
 		Enabled: true,
+		DNSMode: defaultDNSMode,
 	}, candidates, false
 }
 
@@ -669,6 +673,7 @@ func (rm *RuleManager) loadSettingsConfig() error {
 		rm.migrationEnabled = *config.MigrationEnabled
 	}
 	rm.migrationServer = config.MigrationServer
+	rm.defaultDNSMode = normalizeDNSMode(config.DefaultDNSMode)
 	rm.updateChannel = config.UpdateChannel
 	if rm.updateChannel == "" {
 		rm.updateChannel = "stable"
@@ -1419,6 +1424,7 @@ func (rm *RuleManager) settingsSnapshot() SettingsConfig {
 
 		MigrationEnabled:     &migrationEnabled,
 		MigrationServer:      rm.migrationServer,
+		DefaultDNSMode:       rm.defaultDNSMode,
 		UpdateChannel:        rm.updateChannel,
 		DownloadSource:       rm.downloadSource,
 		CustomDownloadSource: rm.customDownloadSource,
@@ -1716,6 +1722,26 @@ func (rm *RuleManager) GetMigrationServer() string {
 func (rm *RuleManager) SetMigrationServer(server string) error {
 	rm.mu.Lock()
 	rm.migrationServer = strings.TrimSpace(server)
+	rm.mu.Unlock()
+	return rm.saveSettingsConfig()
+}
+
+// GetDefaultDNSMode 返回未命中规则的直连流量的解析方式（"" = DoH）。
+func (rm *RuleManager) GetDefaultDNSMode() string {
+	rm.mu.RLock()
+	defer rm.mu.RUnlock()
+	return rm.defaultDNSMode
+}
+
+// SetDefaultDNSMode 设置未命中规则的直连流量的解析方式：
+// ""（DoH，默认）或 "system"（系统 DNS，关闭 DoH）。
+func (rm *RuleManager) SetDefaultDNSMode(mode string) error {
+	normalized := normalizeDNSMode(mode)
+	if normalized != "" && normalized != "system" {
+		normalized = ""
+	}
+	rm.mu.Lock()
+	rm.defaultDNSMode = normalized
 	rm.mu.Unlock()
 	return rm.saveSettingsConfig()
 }
