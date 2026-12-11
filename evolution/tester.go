@@ -289,9 +289,28 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 	}
 
 	if isCF {
-		t.log("[DOMAIN] 检测到域名 %s 为 Cloudflare 域名，开启 Cloudflare 专用测试流程 (ECH -> QUIC -> TLS分片)", domain)
+		// 测试顺序：TLS 分片 -> ECH -> QUIC。多模式均可用时优先固化
+		// tls-rf + cfpool：分片在移动端成功率与兼容性最好，而 ECH 生成的
+		// mitm+ech 规则对运行环境要求苛刻（#237）。分片必须最先测，避免
+		// 后续步骤命中后提前返回、跳过分片。
+		t.log("[DOMAIN] 检测到域名 %s 为 Cloudflare 域名，开启 Cloudflare 专用测试流程 (TLS分片 -> ECH -> QUIC)", domain)
 
-		// 1. ECH 测试
+		// 1. TLS 分片测试
+		step3Result := t.testTLSFragment(domain, bestIP, nat64ProfileID, config)
+		result.StepResults = append(result.StepResults, step3Result)
+		if step3Result.Success {
+			result.Reachable = true
+			result.Method = MethodTLSFragment
+			result.Delay = step3Result.Delay
+			result.GeneratedRule = GenerateRule(domain, MethodTLSFragment, "", false)
+			result.GeneratedRule.Upstreams = ruleUpstreams
+			result.GeneratedRule.UseCFPool = true
+			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
+			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=tls_fragment (已开启cfpool)", domain)
+			return result
+		}
+
+		// 2. ECH 测试
 		step5Result := t.testECH(domain, bestIP, nat64ProfileID, config)
 		result.StepResults = append(result.StepResults, step5Result)
 		if step5Result.Success {
@@ -306,7 +325,7 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			return result
 		}
 
-		// 2. QUIC 测试
+		// 3. QUIC 测试
 		step6Result := t.testQUIC(domain, bestIP, nat64ProfileID, config)
 		result.StepResults = append(result.StepResults, step6Result)
 		if step6Result.Success {
@@ -318,21 +337,6 @@ func (t *Tester) testDomain(domain string, config TestConfig) DomainTestResult {
 			result.GeneratedRule.UseCFPool = true
 			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
 			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=quic (已开启cfpool)", domain)
-			return result
-		}
-
-		// 3. TLS 分片测试
-		step3Result := t.testTLSFragment(domain, bestIP, nat64ProfileID, config)
-		result.StepResults = append(result.StepResults, step3Result)
-		if step3Result.Success {
-			result.Reachable = true
-			result.Method = MethodTLSFragment
-			result.Delay = step3Result.Delay
-			result.GeneratedRule = GenerateRule(domain, MethodTLSFragment, "", false)
-			result.GeneratedRule.Upstreams = ruleUpstreams
-			result.GeneratedRule.UseCFPool = true
-			applyNAT64ToTempRule(result.GeneratedRule, nat64ProfileID)
-			t.log("[DOMAIN] 域名 %s 测试完成: 可达=true, 方法=tls_fragment (已开启cfpool)", domain)
 			return result
 		}
 
