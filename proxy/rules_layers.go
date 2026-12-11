@@ -391,6 +391,20 @@ func (rm *RuleManager) GetRulesLayerInfo() RulesLayerInfo {
 	return info
 }
 
+// GetUpstreamSiteGroup 返回站点分组的上游（默认）版本；分组为用户自建（上游
+// 不存在同名条目）时返回 nil。恢复默认对话框用它展示「当前值 vs 默认值」差异。
+func (rm *RuleManager) GetUpstreamSiteGroup(id string) *SiteGroup {
+	rm.mu.RLock()
+	defer rm.mu.RUnlock()
+	for i := range rm.upstreamRules.SiteGroups {
+		if rm.upstreamRules.SiteGroups[i].ID == id {
+			g := rm.upstreamRules.SiteGroups[i]
+			return &g
+		}
+	}
+	return nil
+}
+
 // RevertSiteGroupToUpstream drops the user-layer state of a site group so the
 // upstream definition applies again: an override falls back to the shipped
 // copy, a tombstoned (deleted) upstream group is restored, and a user-created
