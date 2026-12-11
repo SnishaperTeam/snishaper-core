@@ -93,6 +93,10 @@ type IPPoolConfig struct {
 	PreferredIPs []string `json:"preferred_ips"`
 	AutoUpdate   bool     `json:"auto_update"`
 	APIKey       string   `json:"api_key,omitempty"`
+	// URL is an optional plain-text IP subscription link (one entry per
+	// line, entries may carry ports). When set it takes precedence over the
+	// wetest.vip CDN fetch endpoint.
+	URL string `json:"url,omitempty"`
 }
 
 // TUNConfig holds the TUN mode settings.

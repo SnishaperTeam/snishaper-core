@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,6 +299,10 @@ func (p *CloudflarePool) RemoveInvalidIPs() int {
 // statsForLocked maps a dialed address (NAT64-mapped under NAT64) back to its
 // pool entry. Callers must hold p.mu.
 func (p *CloudflarePool) statsForLocked(addr string) *IPStats {
+	// 条目自带端口时，键本身含端口（如 "1.2.3.4:8443"），先按完整地址回查
+	if stats, ok := p.allIPs[addr]; ok {
+		return stats
+	}
 	host := addr
 	if h, _, err := net.SplitHostPort(addr); err == nil {
 		host = h
@@ -443,15 +448,20 @@ func (p *CloudflarePool) rebuildActiveIPs() {
 
 func (p *CloudflarePool) testIP(ip string) (time.Duration, error) {
 	prefix := p.getNAT64Prefix()
-	mappedIP, ok := config.MapNAT64Addr(ip, prefix)
+	// 条目自带端口时按条目端口探测，其余固定 443
+	host, port := ip, "443"
+	if h, p2, err := net.SplitHostPort(ip); err == nil && p2 != "" {
+		host, port = h, p2
+	}
+	mappedIP, ok := config.MapNAT64Addr(host, prefix)
 	if !ok {
-		return 0, fmt.Errorf("native IPv6 %s excluded under NAT64 mode", ip)
+		return 0, fmt.Errorf("native IPv6 %s excluded under NAT64 mode", host)
 	}
 
 	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	start := time.Now()
 
-	conn, err := dialer.Dial("tcp", net.JoinHostPort(mappedIP, "443"))
+	conn, err := dialer.Dial("tcp", net.JoinHostPort(mappedIP, port))
 	if err != nil {
 		return 0, err
 	}
@@ -650,11 +660,16 @@ func (p *CloudflarePool) CandidateAddrs(port string, nat64Prefix string) []strin
 	out := make([]string, 0, len(ips)+1)
 	seen := make(map[string]struct{}, len(ips)+1)
 	appendMapped := func(ip string) {
-		mapped, ok := config.MapNAT64Addr(ip, nat64Prefix)
+		// 条目可自带端口（如自建 SNI Proxy 的随机端口）：显式端口覆盖规则端口
+		entryHost, entryPort := ip, port
+		if h, p2, err := net.SplitHostPort(ip); err == nil && p2 != "" {
+			entryHost, entryPort = h, p2
+		}
+		mapped, ok := config.MapNAT64Addr(entryHost, nat64Prefix)
 		if !ok {
 			return
 		}
-		addr := net.JoinHostPort(mapped, port)
+		addr := net.JoinHostPort(mapped, entryPort)
 		if _, dup := seen[addr]; dup {
 			return
 		}
@@ -714,10 +729,10 @@ func FetchCDNIPs(cdn string, apiKey string) ([]string, error) {
 	return fetchCDNIPsFromURL(url)
 }
 
-// fetchCDNIPsFromURL downloads and parses the IP source API response from an
-// explicit URL. The read is bounded by maxAPIResponseBytes so a hijacked or
-// redirected endpoint cannot balloon memory.
-func fetchCDNIPsFromURL(url string) ([]string, error) {
+// fetchBounded GETs the URL and returns the body. The read is bounded by
+// maxAPIResponseBytes so a hijacked or redirected endpoint cannot balloon
+// memory.
+func fetchBounded(url string) ([]byte, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
@@ -737,6 +752,16 @@ func fetchCDNIPsFromURL(url string) ([]string, error) {
 	}
 	if len(body) > maxAPIResponseBytes {
 		return nil, fmt.Errorf("IP source API response exceeds the %d byte limit", maxAPIResponseBytes)
+	}
+	return body, nil
+}
+
+// fetchCDNIPsFromURL downloads and parses the IP source API response from an
+// explicit URL.
+func fetchCDNIPsFromURL(url string) ([]string, error) {
+	body, err := fetchBounded(url)
+	if err != nil {
+		return nil, err
 	}
 
 	var apiRes cfApiResponse
@@ -758,4 +783,46 @@ func fetchCDNIPsFromURL(url string) ([]string, error) {
 	}
 
 	return ips, nil
+}
+
+// FetchIPsFromURL 从纯文本订阅链接拉取优选 IP 列表（如
+// https://bestcf.pages.dev/cfyes/ipv6.txt）：每行一个条目，支持 # 注释与空行；
+// 条目可为纯 IP、[IPv6]、ip:port 或 [IPv6]:port，自带端口的条目拨号时覆盖规则
+// 端口。读取大小同样受 maxAPIResponseBytes 限制。
+func FetchIPsFromURL(url string) ([]string, error) {
+	body, err := fetchBounded(url)
+	if err != nil {
+		return nil, err
+	}
+
+	var ips []string
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if entry, ok := parseIPEntry(line); ok {
+			ips = append(ips, entry)
+		}
+	}
+	return ips, nil
+}
+
+// parseIPEntry 校验并标准化单个订阅条目。非法条目（域名、坏端口）整行丢弃。
+func parseIPEntry(line string) (string, bool) {
+	if host, port, err := net.SplitHostPort(line); err == nil && port != "" {
+		if net.ParseIP(host) == nil {
+			return "", false
+		}
+		if _, err := strconv.Atoi(port); err != nil {
+			return "", false
+		}
+		return line, true
+	}
+	// 无端口的条目：剥掉可选的 IPv6 方括号后按纯 IP 校验
+	trimmed := strings.Trim(line, "[]")
+	if net.ParseIP(trimmed) == nil {
+		return "", false
+	}
+	return trimmed, true
 }

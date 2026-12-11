@@ -969,6 +969,7 @@ func normalizeIPPoolConfigs(pools []IPPoolConfig) []IPPoolConfig {
 		pool.Name = name
 		pool.PreferredIPs = trimNonEmpty(pool.PreferredIPs)
 		pool.APIKey = strings.TrimSpace(pool.APIKey)
+		pool.URL = strings.TrimSpace(pool.URL)
 		seen[name] = struct{}{}
 		out = append(out, pool)
 	}
