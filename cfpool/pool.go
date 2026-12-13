@@ -785,10 +785,10 @@ func fetchCDNIPsFromURL(url string) ([]string, error) {
 	return ips, nil
 }
 
-// FetchIPsFromURL 从纯文本订阅链接拉取优选 IP 列表（如
+// FetchIPsFromURL 从纯文本订阅链接拉取优选条目列表（如
 // https://bestcf.pages.dev/cfyes/ipv6.txt）：每行一个条目，支持 # 注释与空行；
-// 条目可为纯 IP、[IPv6]、ip:port 或 [IPv6]:port，自带端口的条目拨号时覆盖规则
-// 端口。读取大小同样受 maxAPIResponseBytes 限制。
+// 条目可为纯 IP、[IPv6]、ip:port、[IPv6]:port、优选域名或域名:port，自带端口的
+// 条目拨号时覆盖规则端口。读取大小同样受 maxAPIResponseBytes 限制。
 func FetchIPsFromURL(url string) ([]string, error) {
 	body, err := fetchBounded(url)
 	if err != nil {
@@ -808,21 +808,47 @@ func FetchIPsFromURL(url string) ([]string, error) {
 	return ips, nil
 }
 
-// parseIPEntry 校验并标准化单个订阅条目。非法条目（域名、坏端口）整行丢弃。
+// parseIPEntry 校验并标准化单个订阅条目。非法条目（坏端口、坏域名）整行丢弃。
 func parseIPEntry(line string) (string, bool) {
 	if host, port, err := net.SplitHostPort(line); err == nil && port != "" {
-		if net.ParseIP(host) == nil {
+		if _, err := strconv.Atoi(port); err != nil {
 			return "", false
 		}
-		if _, err := strconv.Atoi(port); err != nil {
+		if !validHost(host) {
 			return "", false
 		}
 		return line, true
 	}
-	// 无端口的条目：剥掉可选的 IPv6 方括号后按纯 IP 校验
+	// 无端口的条目：剥掉可选的 IPv6 方括号后按 IP / 域名校验
 	trimmed := strings.Trim(line, "[]")
-	if net.ParseIP(trimmed) == nil {
+	if !validHost(trimmed) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+// validHost 校验 IP 或优选域名。域名须含点、每段 1-63 字符、仅字母数字连字符、
+// 不以连字符开头结尾；优选域名列表里不会有单标签主机名，无点的行视为垃圾丢弃。
+func validHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if !strings.Contains(host, ".") {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if len(label) < 1 || len(label) > 63 {
+			return false
+		}
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, r := range label {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }

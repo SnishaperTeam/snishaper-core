@@ -7,7 +7,7 @@ import (
 )
 
 // TestFetchIPsFromURLParsesPlainText 订阅链接按纯文本解析：注释与空行跳过、
-// 支持 ip:port / [v6] / [v6]:port，域名与坏行整行丢弃（#239）。
+// 支持 ip:port / [v6] / [v6]:port / 优选域名 / 域名:port，坏行整行丢弃（#239 #16）。
 func TestFetchIPsFromURLParsesPlainText(t *testing.T) {
 	body := "# comment\n" +
 		"\n" +
@@ -15,8 +15,11 @@ func TestFetchIPsFromURLParsesPlainText(t *testing.T) {
 		"1.2.3.5:8443\n" +
 		"[2606:4700::1111]\n" +
 		"[2606:4700::2222]:2053\n" +
+		"cf.example.com\n" +
+		"cf.example.net:8443\n" +
 		"not an ip\n" +
-		"example.com:443\n"
+		"-bad.label.com\n" +
+		"example.com:notaport\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(body))
 	}))
@@ -26,7 +29,11 @@ func TestFetchIPsFromURLParsesPlainText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchIPsFromURL: %v", err)
 	}
-	want := []string{"1.2.3.4", "1.2.3.5:8443", "2606:4700::1111", "[2606:4700::2222]:2053"}
+	want := []string{
+		"1.2.3.4", "1.2.3.5:8443",
+		"2606:4700::1111", "[2606:4700::2222]:2053",
+		"cf.example.com", "cf.example.net:8443",
+	}
 	if len(ips) != len(want) {
 		t.Fatalf("ips = %v, want %v", ips, want)
 	}
@@ -73,5 +80,25 @@ func TestStatsForLockedWithPortEntry(t *testing.T) {
 	}
 	if stats.Failures != 1 {
 		t.Errorf("failures = %d, want 1 (full-addr lookup failed)", stats.Failures)
+	}
+}
+
+// TestCandidateAddrsWithDomainEntries 优选域名条目（含可选端口）必须原样出现在
+// 候选地址里，拨号由系统解析器解析域名（#16）。
+func TestCandidateAddrsWithDomainEntries(t *testing.T) {
+	p := NewCloudflarePool([]string{"cf.example.com", "cf.example.net:8443"})
+	addrs := p.CandidateAddrs("443", "")
+
+	want := map[string]bool{
+		"cf.example.com:443":  true, // 域名沿用规则端口
+		"cf.example.net:8443": true, // 域名条目端口覆盖规则端口
+	}
+	if len(addrs) != len(want) {
+		t.Fatalf("addrs = %v, want %d entries", addrs, len(want))
+	}
+	for _, addr := range addrs {
+		if !want[addr] {
+			t.Errorf("unexpected addr %q, want one of %v", addr, want)
+		}
 	}
 }
