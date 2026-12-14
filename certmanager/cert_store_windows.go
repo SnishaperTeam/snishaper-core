@@ -5,7 +5,6 @@ package certmanager
 import (
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 
 	"github.com/SnishaperTeam/snishaper-core/config"
@@ -112,14 +111,24 @@ $result | ConvertTo-Json -Compress
 }
 
 func platformInstallCA(_ config.Brand, caPath string) error {
-	// Use certutil to install to the CurrentUser Root store. This pops up a
-	// standard Windows security warning, so it runs visible (not hidden) to
-	// keep that interactive dialog in front of the user.
-	cmd := exec.Command("certutil", "-user", "-addstore", "root", caPath)
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to install CA certificate: %w", err)
+	// Import silently via the PowerShell PKI module: Import-Certificate adds
+	// to CurrentUser Root with no CryptoUI confirmation dialog and no visible
+	// console window. certutil -user -addstore root was replaced because it
+	// always pops the security-warning dialog for the Root store. pwsh is
+	// preferred when installed; the inbox powershell is the fallback.
+	script := fmt.Sprintf(
+		"try { Import-Certificate -FilePath '%s' -CertStoreLocation Cert:\\CurrentUser\\Root | Out-Null; exit 0 } catch { exit 1 }",
+		strings.ReplaceAll(caPath, "'", "''"),
+	)
+	var lastErr error
+	for _, shell := range []string{"pwsh", "powershell"} {
+		if _, err := outputHiddenCommand(shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
 	}
-	return nil
+	return fmt.Errorf("failed to install CA certificate: %w", lastErr)
 }
 
 func platformUninstallCert(_ config.Brand, storeLocation, storeName, thumbprint string) error {
