@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -729,11 +730,28 @@ func FetchCDNIPs(cdn string, apiKey string) ([]string, error) {
 	return fetchCDNIPsFromURL(url)
 }
 
+// fetchProxy 是可选的 HTTP(S) 代理地址（如 http://127.0.0.1:8080），
+// 订阅 / CDN 源拉取经由它发出。bestcf.pages.dev 这类源直连会被墙，
+// 由宿主应用在自身代理运行时注入（issues #244 #245）。空值恢复直连。
+var fetchProxy atomic.Value // string
+
+// SetFetchProxy sets the optional proxy used for subscription / CDN fetches.
+// An empty or invalid URL restores direct connections.
+func SetFetchProxy(proxyURL string) {
+	fetchProxy.Store(proxyURL)
+}
+
 // fetchBounded GETs the URL and returns the body. The read is bounded by
 // maxAPIResponseBytes so a hijacked or redirected endpoint cannot balloon
-// memory.
+// memory. A proxy configured via SetFetchProxy routes the request so sources
+// unreachable by direct connection can still be fetched.
 func fetchBounded(url string) ([]byte, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
+	if p, _ := fetchProxy.Load().(string); p != "" {
+		if u, err := neturl.Parse(p); err == nil && u.Host != "" {
+			client.Transport = &http.Transport{Proxy: http.ProxyURL(u)}
+		}
+	}
 	resp, err := client.Get(url)
 	if err != nil {
 		return nil, err

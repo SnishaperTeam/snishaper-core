@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -729,11 +730,38 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 			sharedECH = p.resolveRuleECHConfig(host, rule)
 		}
 
+		var wg sync.WaitGroup
+		// reportPoolResult 把每个候选的拨号/握手结果反馈给 IP 池：失败候选计
+		// 入 Failures 促使健康检查重查，成功候选计入 ReportSuccess 参与排序。
+		// 此前 MITM 并发竞速路径完全没有反馈，坏 IP 永远排在候选前列被反复
+		// 选中（issue #247）。ECH 被拒是配置问题而非 IP 问题，不惩罚候选。
+		reportPoolResult := func(addr string, err error) {
+			if raceCtx.Err() != nil {
+				return // 输家被取消产生的错误不算候选的失败
+			}
+			pool := p.poolForRule(rule)
+			if pool == nil {
+				return
+			}
+			if err != nil {
+				var echErr *utls.ECHRejectionError
+				if errors.As(err, &echErr) {
+					return
+				}
+				pool.ReportFailure(addr)
+				return
+			}
+			pool.ReportSuccess(addr)
+		}
+
 		for _, cand := range dialCandidates {
+			wg.Add(1)
 			go func(addr string) {
+				defer wg.Done()
 				// 1. TCP 拨号
 				tcpConn, err := p.dialWithRule(raceCtx, "tcp", addr, rule)
 				if err != nil {
+					reportPoolResult(addr, err)
 					select {
 					case resChan <- raceResult{err: err}:
 					case <-raceCtx.Done():
@@ -752,6 +780,7 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 				err = uconn.HandshakeContext(handshakeCtx)
 				if err != nil {
 					tcpConn.Close()
+					reportPoolResult(addr, err)
 					select {
 					case resChan <- raceResult{err: err}:
 					case <-raceCtx.Done():
@@ -760,6 +789,7 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 				}
 
 				// 握手成功！成为竞胜者
+				reportPoolResult(addr, nil)
 				select {
 				case resChan <- raceResult{conn: uconn, protocol: uconn.ConnectionState().NegotiatedProtocol}:
 				case <-raceCtx.Done():
@@ -768,20 +798,33 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 			}(cand)
 		}
 
+		// 收尾：等所有候选拨号协程退出后非阻塞排空 resChan，关闭竞速输家的连接。
+		// 原来的计数式排空假设每个候选都会发送结果，但候选取消后在 send 与
+		// Done 双就绪时可能随机选择 Done 分支退出，计数永远等不齐，清理协程
+		// 随每次竞速累积泄漏（issue #247）。
+		drainLosers := func() {
+			go func() {
+				wg.Wait()
+				for {
+					select {
+					case r := <-resChan:
+						if r.err == nil && r.conn != nil {
+							r.conn.Close()
+						}
+					default:
+						return
+					}
+				}
+			}()
+		}
+
 		// 逐个收集结果：遇到第一个 ECH 被拒立即返回信号，不等其他协程
 		for i := 0; i < len(dialCandidates); i++ {
 			res := <-resChan
 			if res.err == nil && res.conn != nil {
 				// 成功！清理其余协程
 				cancel()
-				go func(remaining int) {
-					for k := 0; k < remaining; k++ {
-						r := <-resChan
-						if r.err == nil && r.conn != nil {
-							r.conn.Close()
-						}
-					}
-				}(len(dialCandidates) - 1 - i)
+				drainLosers()
 				p.tracef("[Upstream] Happy Eyeballs won, negotiated ALPN: %s", res.protocol)
 				return res.conn, res.protocol, nil
 			}
@@ -792,14 +835,7 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 				if errors.As(res.err, &echErr) {
 					p.tracef("[Upstream] ECH REJECTED by candidate for %s (retryConfigs=%d), recovering config + re-race", host, len(echErr.RetryConfigList))
 					cancel() // 立即终止其余协程
-					go func(remaining int) {
-						for k := 0; k < remaining; k++ {
-							r := <-resChan
-							if r.err == nil && r.conn != nil {
-								r.conn.Close()
-							}
-						}
-					}(len(dialCandidates) - 1 - i)
+					drainLosers()
 					return nil, "", res.err // 传回 ECHRejectionError 触发外层恢复
 				}
 			}
