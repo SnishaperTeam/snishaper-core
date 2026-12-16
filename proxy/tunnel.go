@@ -389,7 +389,7 @@ func (p *ProxyServer) handleHTTP(w http.ResponseWriter, req *http.Request, rule 
 	}
 
 	transport := http.RoundTripper(p.transport)
-	if rule.Upstream != "" {
+	if len(rule.Upstreams) > 0 || strings.TrimSpace(rule.Upstream) != "" {
 		defaultPort := "80"
 		if strings.EqualFold(newReq.URL.Scheme, "https") {
 			defaultPort = "443"

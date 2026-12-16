@@ -184,7 +184,7 @@ func (p *ProxyServer) buildDialCandidates(ctx context.Context, targetHost, targe
 	}
 
 	resolvedUpstream := resolveRuleUpstream(targetHost, rule)
-	isWarpRoute := strings.EqualFold(strings.TrimSpace(rule.Upstream), "warp")
+	isWarpRoute := strings.EqualFold(strings.TrimSpace(resolvedUpstream), "warp")
 
 	if isWarpRoute {
 		if resolved := p.resolveDomainCandidates(ctx, targetHost, dialPort, rule.DNSMode); len(resolved) > 0 {
@@ -259,7 +259,7 @@ func (p *ProxyServer) prepareConnect(targetHost, targetAddr string, rule Rule) *
 		effectiveMode = p.GetMode()
 	}
 
-	resolvedUpstream := rule.Upstream
+	resolvedUpstream := resolveRuleUpstream(targetHost, rule)
 	if resolvedUpstream == "" {
 		resolvedUpstream = "DIRECT"
 	}

@@ -206,6 +206,7 @@ func (rm *RuleManager) ImportConfigWithSummary(content string) (ImportSummary, e
 			if !sg.Enabled {
 				sg.Enabled = true
 			}
+			normalizeSiteGroupUpstreams(&sg)
 			out = append(out, sg)
 		}
 		return out, skipped, nil

@@ -672,6 +672,8 @@ type SiteGroup struct {
 
 `SiteGroup` 把共享同一规则的站点归为一组，是 rules 配置文件中规则的持久化形态（运行时经 `SetRules` 变为 `Rule` 切片）。
 
+`Upstream` 仅作为旧版单字段配置的兼容别名保留。加载站点组时其内容按逗号、中文逗号、分号或空白拆分并合并进 `Upstreams`，随后清空且不再写回配置；`Upstreams` 是拨号与规则编辑器的唯一来源。
+
 ### FragmentConfig（TLS 记录分片）
 
 ```go

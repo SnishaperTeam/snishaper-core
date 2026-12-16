@@ -1472,7 +1472,7 @@ func tokenMatchesDomain(token, domain string) bool {
 }
 
 func inferWebsiteFromSiteGroup(sg SiteGroup) string {
-	tokens := []string{sg.Name, sg.Upstream, sg.SniFake}
+	tokens := []string{sg.Name, sg.Upstream, strings.Join(sg.Upstreams, ","), sg.SniFake}
 	tokens = append(tokens, sg.Domains...)
 
 	hasDomain := func(domains ...string) bool {
@@ -1565,17 +1565,19 @@ func resolveUpstreamHost(targetHost, upstream string) string {
 }
 
 func resolveRuleUpstream(targetHost string, rule Rule) string {
+	// Upstreams is authoritative; the singular field is only a compatibility
+	// alias for callers that construct Rule values directly.
+	if len(rule.Upstreams) > 0 {
+		return resolveUpstreamHost(targetHost, strings.Join(rule.Upstreams, ","))
+	}
 	resolved := resolveUpstreamHost(targetHost, rule.Upstream)
 	trimmed := strings.TrimSpace(resolved)
-	if trimmed == "" && len(rule.Upstreams) > 0 {
-		return strings.Join(rule.Upstreams, ",")
+	if trimmed == "" {
+		return ""
 	}
 
 	low := strings.ToLower(trimmed)
 	if strings.HasPrefix(low, "$backend_ip") || strings.HasPrefix(low, "$upstream_host") || strings.HasPrefix(trimmed, "$") {
-		if len(rule.Upstreams) > 0 {
-			return strings.Join(rule.Upstreams, ",")
-		}
 		return net.JoinHostPort(targetHost, "443")
 	}
 

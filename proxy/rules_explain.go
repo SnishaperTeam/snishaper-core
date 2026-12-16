@@ -52,6 +52,9 @@ func (rm *RuleManager) ExplainMatch(host, mode, process string) MatchExplanation
 	rule, candidates, downgraded := rm.matchRuleDetailed(host, mode, process, true, false)
 
 	upstream := strings.TrimSpace(rule.Upstream)
+	if len(rule.Upstreams) > 0 {
+		upstream = strings.Join(rule.Upstreams, ",")
+	}
 	if upstream == "" {
 		upstream = "DIRECT"
 	}

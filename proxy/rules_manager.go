@@ -736,6 +736,20 @@ func (rm *RuleManager) loadRulesConfig() error {
 	rm.echProfiles = config.ECHProfiles
 	rm.nat64Profiles = config.NAT64Profiles
 
+	// Migrate legacy singular upstreams into the upstreams list and persist the
+	// normalized effective state so the rule editor sees a single field.
+	upstreamMigrated := false
+	for i := range rm.siteGroups {
+		if normalizeSiteGroupUpstreams(&rm.siteGroups[i]) {
+			upstreamMigrated = true
+		}
+	}
+	if upstreamMigrated {
+		if err := rm.saveEffectiveRulesConfig(); err != nil {
+			rm.logf("[Config] persisting migrated upstreams failed: %v", err)
+		}
+	}
+
 	if !backupExists {
 		if err := rm.saveEffectiveRulesConfig(); err != nil {
 			rm.logf("[Config] persisting migrated effective rules failed: %v", err)
@@ -804,6 +818,7 @@ func (rm *RuleManager) buildRules() {
 		if !sg.Enabled {
 			continue
 		}
+		normalizeSiteGroupUpstreams(&sg)
 
 		// Resolve upstream ID to actual address
 		resolvedUpstream := sg.Upstream
@@ -1216,6 +1231,7 @@ func (rm *RuleManager) AddSiteGroup(sg SiteGroup) error {
 
 	sg.ID = generateID()
 	sg.Website = strings.TrimSpace(sg.Website)
+	normalizeSiteGroupUpstreams(&sg)
 	rm.siteGroups = append(rm.siteGroups, sg)
 	rm.buildRules()
 	return rm.saveRulesConfig()
@@ -1227,6 +1243,7 @@ func (rm *RuleManager) UpdateSiteGroup(sg SiteGroup) error {
 	defer rm.mu.Unlock()
 
 	sg.Website = strings.TrimSpace(sg.Website)
+	normalizeSiteGroupUpstreams(&sg)
 	for i, s := range rm.siteGroups {
 		if s.ID == sg.ID {
 			rm.siteGroups[i] = sg

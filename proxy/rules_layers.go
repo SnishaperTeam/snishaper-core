@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // Layered rules layout (issue #172, v0.7):
@@ -195,6 +196,35 @@ func computeUserLayer(effective, up RulesConfig) UserRulesConfig {
 	return user
 }
 
+// normalizeSiteGroupUpstreams folds the deprecated singular upstream into the
+// upstreams list and clears it. `upstreams` is the single source of truth for
+// both the config file and the rule editor; legacy rules are migrated in place.
+func normalizeSiteGroupUpstreams(sg *SiteGroup) bool {
+	legacy := strings.TrimSpace(sg.Upstream)
+	if legacy == "" {
+		return false
+	}
+	seen := make(map[string]struct{}, len(sg.Upstreams))
+	for _, entry := range sg.Upstreams {
+		seen[strings.TrimSpace(entry)] = struct{}{}
+	}
+	for _, entry := range strings.FieldsFunc(legacy, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || unicode.IsSpace(r)
+	}) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if _, ok := seen[entry]; ok {
+			continue
+		}
+		seen[entry] = struct{}{}
+		sg.Upstreams = append(sg.Upstreams, entry)
+	}
+	sg.Upstream = ""
+	return true
+}
+
 // normalizeSiteGroupsForLayer applies the same normalization LoadConfig runs
 // on the effective state to a raw layer, so layer diffs are not polluted by
 // normalization artifacts (a normalized group would otherwise look like a user
@@ -206,6 +236,7 @@ func normalizeSiteGroupsForLayer(groups []SiteGroup, profiles *[]ECHProfile) {
 		if groups[i].Website == "" {
 			groups[i].Website = inferWebsiteFromSiteGroup(groups[i])
 		}
+		normalizeSiteGroupUpstreams(&groups[i])
 	}
 	migrateLegacyECHRules(groups, profiles)
 }

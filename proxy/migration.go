@@ -391,18 +391,19 @@ func (p *ProxyServer) migrationFallbackDial(clientConn net.Conn, host, port stri
 // resolveMigrationIP resolves the target host to an IP.
 // Priority: rule upstream IP > local DNS resolution.
 func (p *ProxyServer) resolveMigrationIP(host string, rule Rule) string {
-	// 1. If rule has an upstream, use that IP directly
-	if rule.Upstream != "" {
-		upstream := strings.TrimSpace(rule.Upstream)
-		if upstream != "" && strings.ToUpper(upstream) != "DIRECT" {
-			// upstream may be "ip:port" or just "ip"
-			ip, _, err := net.SplitHostPort(upstream)
-			if err != nil {
-				ip = upstream // no port, treat as raw IP/hostname
-			}
-			if net.ParseIP(ip) != nil {
-				return ip
-			}
+	// 1. If rule has upstream IPs, use the first literal IP directly
+	for _, raw := range append(append([]string(nil), rule.Upstreams...), rule.Upstream) {
+		upstream := strings.TrimSpace(raw)
+		if upstream == "" || strings.EqualFold(upstream, "DIRECT") {
+			continue
+		}
+		// upstream may be "ip:port" or just "ip"
+		ip, _, err := net.SplitHostPort(upstream)
+		if err != nil {
+			ip = upstream // no port, treat as raw IP/hostname
+		}
+		if net.ParseIP(ip) != nil {
+			return ip
 		}
 	}
 
