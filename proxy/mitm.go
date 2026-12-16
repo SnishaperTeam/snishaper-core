@@ -311,16 +311,12 @@ func (p *ProxyServer) handleTransparent(clientConn, upstreamConn net.Conn, host 
 			upstreamConn, err = p.dialWithRule(context.Background(), "tcp", cand, rule)
 			if err == nil {
 				if pool != nil {
-					if h, _, splitErr := net.SplitHostPort(cand); splitErr == nil && h != "" {
-						pool.ReportSuccess(h)
-					}
+					pool.ReportSuccess(cand)
 				}
 				break
 			}
 			if pool != nil {
-				if h, _, splitErr := net.SplitHostPort(cand); splitErr == nil && h != "" {
-					pool.ReportFailure(h)
-				}
+				pool.ReportFailure(cand)
 			}
 			errs = append(errs, fmt.Errorf("%s: %w", cand, err))
 		}

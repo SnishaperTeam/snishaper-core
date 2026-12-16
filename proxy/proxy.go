@@ -834,7 +834,38 @@ func (p *ProxyServer) UpdateIPPool(name string, ips []string) {
 		}
 		return
 	}
+	if samePoolEntries(pool.GetAllIPs(), ips) {
+		return
+	}
 	pool.UpdateIPs(ips)
+	pool.SetLastFetchTime(time.Now())
+}
+
+// samePoolEntries reports whether the pool already holds exactly the incoming
+// entry set (trimmed, blanks ignored), so a config reload with unchanged pool
+// contents neither churns stats nor refreshes the fetch timestamp.
+func samePoolEntries(existing, incoming []string) bool {
+	want := make(map[string]struct{}, len(incoming))
+	for _, entry := range incoming {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			want[entry] = struct{}{}
+		}
+	}
+	have := make(map[string]struct{}, len(existing))
+	for _, entry := range existing {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			have[entry] = struct{}{}
+		}
+	}
+	if len(want) == 0 || len(want) != len(have) {
+		return false
+	}
+	for entry := range want {
+		if _, ok := have[entry]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // GetIPPool returns the named pool, or nil when it does not exist.

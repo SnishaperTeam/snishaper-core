@@ -472,6 +472,17 @@ func (p *CloudflarePool) testIP(ip string) (time.Duration, error) {
 }
 
 // DialParallel 并发建连竞速并缓存最快 IP
+// splitEntryAddr splits a pool entry into host and port. Entries may carry
+// their own port (e.g. "1.2.3.4:8443" or "[2606:4700::1111]:2053"); entries
+// without one fall back to defaultPort.
+func splitEntryAddr(entry, defaultPort string) (string, string) {
+	entry = strings.TrimSpace(entry)
+	if h, p, err := net.SplitHostPort(entry); err == nil && p != "" {
+		return h, p
+	}
+	return strings.Trim(entry, "[]"), defaultPort
+}
+
 func (p *CloudflarePool) DialParallel(ctx context.Context, network string, port string, nat64Prefix string) (net.Conn, string, error) {
 	if port == "" {
 		port = "443"
@@ -488,12 +499,14 @@ func (p *CloudflarePool) DialParallel(ctx context.Context, network string, port 
 		best := p.bestIP
 		p.mu.Unlock()
 
-		mappedBest, ok := config.MapNAT64Addr(best, nat64Prefix)
+		bestHost, bestPort := splitEntryAddr(best, port)
+		mappedBest, ok := config.MapNAT64Addr(bestHost, nat64Prefix)
 		if ok {
+			addr := net.JoinHostPort(mappedBest, bestPort)
 			dialer := &net.Dialer{Timeout: 2 * time.Second}
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(mappedBest, port))
+			conn, err := dialer.DialContext(ctx, network, addr)
 			if err == nil {
-				return conn, net.JoinHostPort(mappedBest, port), nil
+				return conn, addr, nil
 			}
 		}
 
@@ -519,12 +532,14 @@ func (p *CloudflarePool) DialParallel(ctx context.Context, network string, port 
 	type mappedCandidate struct {
 		rawIP    string
 		mappedIP string
+		port     string
 	}
 	candidates := make([]mappedCandidate, 0, len(activeIPs))
 	for _, ip := range activeIPs {
-		mapped, ok := config.MapNAT64Addr(ip, nat64Prefix)
+		host, entryPort := splitEntryAddr(ip, port)
+		mapped, ok := config.MapNAT64Addr(host, nat64Prefix)
 		if ok {
-			candidates = append(candidates, mappedCandidate{rawIP: ip, mappedIP: mapped})
+			candidates = append(candidates, mappedCandidate{rawIP: ip, mappedIP: mapped, port: entryPort})
 		}
 	}
 
@@ -537,6 +552,7 @@ func (p *CloudflarePool) DialParallel(ctx context.Context, network string, port 
 		conn     net.Conn
 		mappedIP string
 		rawIP    string
+		addr     string
 		err      error
 	}
 
@@ -567,7 +583,8 @@ func (p *CloudflarePool) DialParallel(ctx context.Context, network string, port 
 	for _, c := range candidates {
 		go func(item mappedCandidate) {
 			dialer := &net.Dialer{Timeout: 3 * time.Second}
-			conn, err := dialer.DialContext(raceCtx, network, net.JoinHostPort(item.mappedIP, port))
+			addr := net.JoinHostPort(item.mappedIP, item.port)
+			conn, err := dialer.DialContext(raceCtx, network, addr)
 			raceMu.Lock()
 			if raceOver {
 				raceMu.Unlock()
@@ -576,7 +593,7 @@ func (p *CloudflarePool) DialParallel(ctx context.Context, network string, port 
 				}
 				return
 			}
-			resChan <- dialResult{conn: conn, mappedIP: item.mappedIP, rawIP: item.rawIP, err: err}
+			resChan <- dialResult{conn: conn, mappedIP: item.mappedIP, rawIP: item.rawIP, addr: addr, err: err}
 			raceMu.Unlock()
 		}(c)
 	}
@@ -595,7 +612,7 @@ collect:
 				if !success {
 					success = true
 					winningConn = res.conn
-					winningAddr = net.JoinHostPort(res.mappedIP, port)
+					winningAddr = res.addr
 					winningRawIP = res.rawIP
 					cancel() // 取消其他竞速协程的拨号
 					// 拿到赢家立刻停止收集，尽快返回；其余结果由收尾排空逻辑关闭。
@@ -826,10 +843,19 @@ func FetchIPsFromURL(url string) ([]string, error) {
 	return ips, nil
 }
 
-// parseIPEntry 校验并标准化单个订阅条目。非法条目（坏端口、坏域名）整行丢弃。
+// parseIPEntry 校验并标准化单个订阅条目。条目支持行内 `#` 片段/注释
+// （如 "43.248.10.61:8443#Mia优选"），解析前先截断；非法条目（坏端口、坏域名）
+// 整行丢弃。
 func parseIPEntry(line string) (string, bool) {
+	if idx := strings.IndexByte(line, '#'); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	if line == "" {
+		return "", false
+	}
 	if host, port, err := net.SplitHostPort(line); err == nil && port != "" {
-		if _, err := strconv.Atoi(port); err != nil {
+		portNum, err := strconv.Atoi(port)
+		if err != nil || portNum < 1 || portNum > 65535 {
 			return "", false
 		}
 		if !validHost(host) {

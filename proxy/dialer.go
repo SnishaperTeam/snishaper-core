@@ -216,13 +216,23 @@ func (p *ProxyServer) buildDialCandidates(ctx context.Context, targetHost, targe
 		if pool := p.poolForRule(rule); ipPoolUsable(pool) {
 			// 规则显式指定了 upstream 时它优先；upstream 为空/DIRECT 时 IP 池就是唯一
 			// 指定来源。取池中全部候选而非前若干个 —— 串行拨号需要足够的候选才能在个别
-			// IP 不可达时继续往下试。
-			poolIPs := pool.GetAllIPs()
-			if len(poolIPs) > 0 {
-				prefs := make([]string, 0, len(poolIPs))
-				for _, ip := range poolIPs {
-					prefs = append(prefs, net.JoinHostPort(ip, dialPort))
+			// IP 不可达时继续往下试。条目自带端口（自建 SNI Proxy）必须保留，
+			// 否则 JoinHostPort 会把 "ip:port" 拼成非法地址并回落到 DNS（issue #244）。
+			entries := pool.GetAllIPs()
+			prefs := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				host, port := entry, dialPort
+				if h, p2, err := net.SplitHostPort(entry); err == nil && p2 != "" {
+					host, port = h, p2
+				} else {
+					host = strings.Trim(entry, "[]")
 				}
+				if host == "" {
+					continue
+				}
+				prefs = append(prefs, net.JoinHostPort(host, port))
+			}
+			if len(prefs) > 0 {
 				return dedupeDialCandidates(filterUnreachableFamily(prefs))
 			}
 		}
@@ -375,9 +385,7 @@ func (p *ProxyServer) dialSerial(ctx context.Context, rule Rule, candidates []st
 			return nil, "", ctx.Err()
 		}
 		if pool := p.poolForRule(rule); pool != nil {
-			if h, _, splitErr := net.SplitHostPort(addr); splitErr == nil && h != "" {
-				pool.ReportFailure(h)
-			}
+			pool.ReportFailure(addr)
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", addr, err))
 	}
@@ -492,9 +500,7 @@ func (p *ProxyServer) dialUpstream(ctx context.Context, cr *connectResult) error
 	cr.dialAddr = dialedAddr
 	cr.conn = conn
 	if pool := p.poolForRule(cr.rule); pool != nil {
-		if h, _, splitErr := net.SplitHostPort(dialedAddr); splitErr == nil && h != "" {
-			pool.ReportSuccess(h)
-		}
+		pool.ReportSuccess(dialedAddr)
 	}
 	return nil
 }

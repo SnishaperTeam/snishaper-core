@@ -1,6 +1,8 @@
 package cfpool
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -100,5 +102,64 @@ func TestCandidateAddrsWithDomainEntries(t *testing.T) {
 		if !want[addr] {
 			t.Errorf("unexpected addr %q, want one of %v", addr, want)
 		}
+	}
+}
+
+// TestFetchIPsFromURLParsesHashFragments 订阅行带 # 名称/注释时先截断再解析
+// （issue #245：43.248.10.61:8443#Mia优选 | HK ... 这类条目此前被整行丢弃）。
+func TestFetchIPsFromURLParsesHashFragments(t *testing.T) {
+	body := "43.248.10.61:8443#Mia优选 | HK TG:@MiaChatChannel | 43.248.10.61:8443\n" +
+		"1.2.3.4#node-a\n" +
+		"[2606:4700::1111]:2053#v6\n" +
+		"cf.example.com#preferred\n" +
+		"# full line comment\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	ips, err := FetchIPsFromURL(srv.URL)
+	if err != nil {
+		t.Fatalf("FetchIPsFromURL: %v", err)
+	}
+	want := []string{
+		"43.248.10.61:8443",
+		"1.2.3.4",
+		"[2606:4700::1111]:2053",
+		"cf.example.com",
+	}
+	if len(ips) != len(want) {
+		t.Fatalf("ips = %v, want %v", ips, want)
+	}
+	for i := range want {
+		if ips[i] != want[i] {
+			t.Errorf("ips[%d] = %q, want %q", i, ips[i], want[i])
+		}
+	}
+}
+
+// TestDialParallelHonoursEntryPort 池条目自带的端口必须用于实际竞速拨号，
+// 否则自建 SNI Proxy（非 443 端口）拨号会拼出非法地址并回落 DNS（issue #244）。
+func TestDialParallelHonoursEntryPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	p := NewCloudflarePool([]string{ln.Addr().String()})
+	conn, dialed, err := p.DialParallel(context.Background(), "tcp", "443", "")
+	if err != nil {
+		t.Fatalf("DialParallel: %v", err)
+	}
+	defer conn.Close()
+	if dialed != ln.Addr().String() {
+		t.Fatalf("dialed = %q, want %q", dialed, ln.Addr().String())
 	}
 }
