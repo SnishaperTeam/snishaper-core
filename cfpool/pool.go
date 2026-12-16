@@ -146,16 +146,18 @@ func (p *CloudflarePool) UpdateIPs(ips []string) {
 	p.mu.Lock()
 
 	newMap := make(map[string]*IPStats)
-	for _, ip := range ips {
-		ip = strings.TrimSpace(ip)
-		if ip == "" {
+	for _, entry := range ips {
+		// 原始条目可能带 #备注（如 "1.2.3.4:8443#Mia | HK"）；键与 stats.IP
+		// 一律用规范化地址，拨号/健康检查/失效移除都按该地址回查（issue #256）。
+		addr, _ := splitEntryRemark(entry)
+		if addr == "" {
 			continue
 		}
 
-		if existing, ok := p.allIPs[ip]; ok {
-			newMap[ip] = existing
+		if existing, ok := p.allIPs[addr]; ok {
+			newMap[addr] = existing
 		} else {
-			newMap[ip] = &IPStats{IP: ip}
+			newMap[addr] = &IPStats{IP: addr}
 		}
 	}
 	p.allIPs = newMap
@@ -821,9 +823,11 @@ func fetchCDNIPsFromURL(url string) ([]string, error) {
 }
 
 // FetchIPsFromURL 从纯文本订阅链接拉取优选条目列表（如
-// https://bestcf.pages.dev/cfyes/ipv6.txt）：每行一个条目，支持 # 注释与空行；
+// https://bestcf.pages.dev/cfyes/ipv6.txt）：每行一个条目，整行 # 注释与空行跳过；
 // 条目可为纯 IP、[IPv6]、ip:port、[IPv6]:port、优选域名或域名:port，自带端口的
-// 条目拨号时覆盖规则端口。读取大小同样受 maxAPIResponseBytes 限制。
+// 条目拨号时覆盖规则端口。行内 # 备注（如 "43.248.10.61:8443#Mia优选"）原样保留，
+// 供池配置展示；校验与标准化只作用于 # 之前的地址部分。读取大小同样受
+// maxAPIResponseBytes 限制。
 func FetchIPsFromURL(url string) ([]string, error) {
 	body, err := fetchBounded(url)
 	if err != nil {
@@ -836,11 +840,21 @@ func FetchIPsFromURL(url string) ([]string, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if entry, ok := parseIPEntry(line); ok {
-			ips = append(ips, entry)
+		addr, remark := splitEntryRemark(line)
+		if normalized, ok := parseIPEntry(addr); ok {
+			ips = append(ips, normalized+remark)
 		}
 	}
 	return ips, nil
+}
+
+// splitEntryRemark 在第一个 '#' 处把原始池条目拆成地址部分与备注后缀（含 '#'）。
+// 没有 '#' 时后缀为空。地址部分做 TrimSpace，备注部分原样保留。
+func splitEntryRemark(raw string) (addr, remark string) {
+	if idx := strings.IndexByte(raw, '#'); idx >= 0 {
+		return strings.TrimSpace(raw[:idx]), raw[idx:]
+	}
+	return strings.TrimSpace(raw), ""
 }
 
 // parseIPEntry 校验并标准化单个订阅条目。条目支持行内 `#` 片段/注释

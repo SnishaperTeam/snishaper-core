@@ -105,8 +105,8 @@ func TestCandidateAddrsWithDomainEntries(t *testing.T) {
 	}
 }
 
-// TestFetchIPsFromURLParsesHashFragments 订阅行带 # 名称/注释时先截断再解析
-// （issue #245：43.248.10.61:8443#Mia优选 | HK ... 这类条目此前被整行丢弃）。
+// TestFetchIPsFromURLParsesHashFragments 订阅行带 # 名称/注释时按地址部分校验，
+// 并把 # 备注后缀原样保留供池配置展示（issue #245 / #256）。
 func TestFetchIPsFromURLParsesHashFragments(t *testing.T) {
 	body := "43.248.10.61:8443#Mia优选 | HK TG:@MiaChatChannel | 43.248.10.61:8443\n" +
 		"1.2.3.4#node-a\n" +
@@ -123,10 +123,10 @@ func TestFetchIPsFromURLParsesHashFragments(t *testing.T) {
 		t.Fatalf("FetchIPsFromURL: %v", err)
 	}
 	want := []string{
-		"43.248.10.61:8443",
-		"1.2.3.4",
-		"[2606:4700::1111]:2053",
-		"cf.example.com",
+		"43.248.10.61:8443#Mia优选 | HK TG:@MiaChatChannel | 43.248.10.61:8443",
+		"1.2.3.4#node-a",
+		"[2606:4700::1111]:2053#v6",
+		"cf.example.com#preferred",
 	}
 	if len(ips) != len(want) {
 		t.Fatalf("ips = %v, want %v", ips, want)
@@ -161,5 +161,34 @@ func TestDialParallelHonoursEntryPort(t *testing.T) {
 	defer conn.Close()
 	if dialed != ln.Addr().String() {
 		t.Fatalf("dialed = %q, want %q", dialed, ln.Addr().String())
+	}
+}
+
+// TestUpdateIPsStripsRemarkForNormalizedAddress 池条目携带 #备注 时，UpdateIPs
+// 必须以规范化地址作为键与 stats.IP，拨号候选也用该地址（issue #256）。
+func TestUpdateIPsStripsRemarkForNormalizedAddress(t *testing.T) {
+	p := NewCloudflarePool([]string{"1.2.3.4:8443#Mia | HK"})
+	defer p.Stop()
+
+	p.mu.RLock()
+	stats, ok := p.allIPs["1.2.3.4:8443"]
+	p.mu.RUnlock()
+	if !ok {
+		t.Fatal("normalized address 1.2.3.4:8443 missing from pool")
+	}
+	if stats.IP != "1.2.3.4:8443" {
+		t.Fatalf("stats.IP = %q, want %q", stats.IP, "1.2.3.4:8443")
+	}
+
+	want := "1.2.3.4:8443"
+	found := false
+	for _, addr := range p.CandidateAddrs("443", "") {
+		if addr == want {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("CandidateAddrs did not contain %q, got %v", want, p.CandidateAddrs("443", ""))
 	}
 }
