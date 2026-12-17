@@ -134,6 +134,36 @@ func (p *ProxyServer) resolveDomainCandidates(ctx context.Context, host, port, d
 	return []string{net.JoinHostPort(host, port)}
 }
 
+// resolveUpstreamDomainCandidates resolves a configured Upstreams hostname with
+// the system resolver and orders/filters the result by the rule's dns_mode.
+// Upstreams are explicit user configuration, so their names must use system DNS;
+// DoH stays reserved for target domains, where it avoids fake-ip loops in TUN
+// mode (issue #256 follow-up). It deliberately takes no ProxyServer/context so
+// it cannot fall back to DoH.
+func resolveUpstreamDomainCandidates(host, port, dnsMode string) []string {
+	if host == "" {
+		return nil
+	}
+	if isLiteralIP(host) {
+		return []string{net.JoinHostPort(host, port)}
+	}
+	ips, err := net.LookupIP(host)
+	if err == nil && len(ips) > 0 {
+		raw := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			raw = append(raw, ip.String())
+		}
+		if ordered := orderIPsByDNSMode(raw, dnsMode); len(ordered) > 0 {
+			candidates := make([]string, 0, len(ordered))
+			for _, ip := range ordered {
+				candidates = append(candidates, net.JoinHostPort(ip, port))
+			}
+			return candidates
+		}
+	}
+	return []string{net.JoinHostPort(host, port)}
+}
+
 // filterUnreachableFamily drops candidates whose address family cannot work on
 // this host. On an IPv4-only network every IPv6 candidate fails immediately with
 // "an unreachable network", and because the serial dial loops report only the
@@ -206,7 +236,9 @@ func (p *ProxyServer) buildDialCandidates(ctx context.Context, targetHost, targe
 				firstPort = defaultPort
 			}
 			if firstHost != "" && !isLiteralIP(firstHost) {
-				if resolved := p.resolveDomainCandidates(ctx, firstHost, firstPort, rule.DNSMode); len(resolved) > 0 {
+				// Upstreams 域名必须走系统 DNS；目标域名仍走 resolveDomainCandidates
+				// 的 DoH 路径（TUN 下防止 fake-ip 回环）。
+				if resolved := resolveUpstreamDomainCandidates(firstHost, firstPort, rule.DNSMode); len(resolved) > 0 {
 					return resolved
 				}
 			}
