@@ -128,12 +128,12 @@ func BenchmarkConnRegistryRegisterRemove(b *testing.B) {
 	reg := newConnRegistry()
 	// Pre-fill to capacity: every new register then evicts the oldest entry.
 	for i := 0; i < maxTrackedConns; i++ {
-		reg.register(ConnInfo{Protocol: "https", StartedAt: time.Now()})
+		reg.register(fakeConn{}, ConnInfo{Protocol: "https", StartedAt: time.Now()})
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		id, _ := reg.register(ConnInfo{Protocol: "https", StartedAt: time.Now()})
+		id, _ := reg.register(fakeConn{}, ConnInfo{Protocol: "https", StartedAt: time.Now()})
 		reg.remove(id)
 	}
 }
@@ -143,7 +143,7 @@ func BenchmarkConnRegistryRegisterRemove(b *testing.B) {
 func BenchmarkConnRegistrySnapshot(b *testing.B) {
 	reg := newConnRegistry()
 	for i := 0; i < maxTrackedConns; i++ {
-		reg.register(ConnInfo{Protocol: "https", StartedAt: time.Now()})
+		reg.register(fakeConn{}, ConnInfo{Protocol: "https", StartedAt: time.Now()})
 	}
 	b.ReportAllocs()
 	b.ResetTimer()

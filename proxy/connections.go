@@ -44,13 +44,17 @@ type trackedEntry struct {
 	up   atomic.Int64
 	down atomic.Int64
 	elem *list.Element
+	// conn is the underlying client connection. closeOnce makes closing shared
+	// between the tunnel's normal Close and an explicit CloseConnection idempotent.
+	conn      net.Conn
+	closeOnce sync.Once
 }
 
 func newConnRegistry() *connRegistry {
 	return &connRegistry{entries: make(map[uint64]*trackedEntry), order: list.New()}
 }
 
-func (r *connRegistry) register(info ConnInfo) (uint64, *trackedEntry) {
+func (r *connRegistry) register(conn net.Conn, info ConnInfo) (uint64, *trackedEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nextID++
@@ -63,24 +67,50 @@ func (r *connRegistry) register(info ConnInfo) (uint64, *trackedEntry) {
 			}
 		}
 	}
-	entry := &trackedEntry{info: info}
+	info.ID = id
+	entry := &trackedEntry{info: info, conn: conn}
 	entry.elem = r.order.PushBack(id)
 	r.entries[id] = entry
 	return id, entry
 }
 
-func (r *connRegistry) remove(id uint64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	entry, ok := r.entries[id]
-	if !ok {
-		return
-	}
+// detachLocked unlinks entry from the registry. The caller must hold r.mu.
+func (r *connRegistry) detachLocked(entry *trackedEntry, id uint64) {
 	if entry.elem != nil {
 		r.order.Remove(entry.elem)
 		entry.elem = nil
 	}
 	delete(r.entries, id)
+}
+
+func (r *connRegistry) remove(id uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.entries[id]; ok {
+		r.detachLocked(entry, id)
+	}
+}
+
+// close closes the tracked connection with the given id. It reports whether a
+// tracked entry was found, and closes the underlying conn at most once through
+// the entry's sync.Once. The registry lock is never held while conn.Close runs.
+func (r *connRegistry) close(id uint64) (bool, error) {
+	r.mu.Lock()
+	entry, ok := r.entries[id]
+	if ok {
+		r.detachLocked(entry, id)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return false, nil
+	}
+	var err error
+	entry.closeOnce.Do(func() {
+		if entry.conn != nil {
+			err = entry.conn.Close()
+		}
+	})
+	return true, err
 }
 
 func (r *connRegistry) snapshot() []ConnInfo {
@@ -117,7 +147,6 @@ type trackingConn struct {
 	reg   *connRegistry
 	id    uint64
 	entry *trackedEntry
-	once  sync.Once
 }
 
 func (c *trackingConn) Read(b []byte) (int, error) {
@@ -133,8 +162,15 @@ func (c *trackingConn) Write(b []byte) (int, error) {
 }
 
 func (c *trackingConn) Close() error {
-	c.once.Do(func() { c.reg.remove(c.id) })
-	return c.Conn.Close()
+	closed, err := c.reg.close(c.id)
+	if closed {
+		return err
+	}
+	// The bounded registry may have evicted this entry while the tunnel was
+	// still open. Release the socket through the same per-entry Once anyway.
+	var e error
+	c.entry.closeOnce.Do(func() { e = c.Conn.Close() })
+	return e
 }
 
 // ruleSource classifies where a matched rule came from, mirroring the
@@ -173,6 +209,18 @@ func (p *ProxyServer) ActiveConnections() []ConnInfo {
 	return p.conns.snapshot()
 }
 
+// CloseConnection closes the tracked client connection with the given id. It
+// returns true only when a tracked connection was found and close was
+// requested; a second call for the same id returns false. Closing is
+// idempotent and safe to call from any goroutine.
+func (p *ProxyServer) CloseConnection(id uint64) bool {
+	if p.conns == nil {
+		return false
+	}
+	ok, _ := p.conns.close(id)
+	return ok
+}
+
 // trackConn registers a client tunnel connection for the connection viewer and
 // returns a counting wrapper. The entry disappears when the wrapper is closed.
 // protocol is "https" for CONNECT tunnels, "socks5" for SOCKS5 tunnels.
@@ -191,6 +239,6 @@ func (p *ProxyServer) trackConn(clientConn net.Conn, protocol, host, dstAddr str
 		State:      "active",
 		StartedAt:  time.Now(),
 	}
-	id, entry := p.conns.register(info)
+	id, entry := p.conns.register(clientConn, info)
 	return &trackingConn{Conn: clientConn, reg: p.conns, id: id, entry: entry}
 }

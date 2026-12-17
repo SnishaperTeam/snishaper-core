@@ -433,6 +433,7 @@ if err := srv.SetListenAddr("127.0.0.1:9090"); err != nil {
 | 方法 | 签名 | 作用 |
 |---|---|---|
 | `ActiveConnections` | `func (p *ProxyServer) ActiveConnections() []ConnInfo` | 返回当前被跟踪连接的快照（最新在前），任意 goroutine 可安全调用 |
+| `CloseConnection` | `func (p *ProxyServer) CloseConnection(id uint64) bool` | 按 ID 关闭被跟踪的客户端连接；找到连接并发起关闭时返回 `true`，重复调用返回 `false` |
 | `GetStats` | `func (p *ProxyServer) GetStats() (int64, int64, int64)` | 返回下行与上行字节计数（第三个返回值保留，恒为 0） |
 | `ClearCertCache` | `func (p *ProxyServer) ClearCertCache()` | 清除全部缓存的 MITM 叶子证书 |
 

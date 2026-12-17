@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -8,7 +9,7 @@ import (
 
 func TestConnRegistryRegisterSnapshotRemove(t *testing.T) {
 	r := newConnRegistry()
-	id, entry := r.register(ConnInfo{Protocol: "https", Host: "a.com", Mode: "direct", State: "active", StartedAt: time.Now()})
+	id, entry := r.register(fakeConn{}, ConnInfo{Protocol: "https", Host: "a.com", Mode: "direct", State: "active", StartedAt: time.Now()})
 	entry.up.Add(100)
 	entry.down.Add(50)
 
@@ -30,7 +31,7 @@ func TestConnRegistryNewestFirst(t *testing.T) {
 	r := newConnRegistry()
 	base := time.Now()
 	for i, host := range []string{"old.com", "new.com"} {
-		id, _ := r.register(ConnInfo{Host: host, StartedAt: base.Add(time.Duration(i) * time.Second)})
+		id, _ := r.register(fakeConn{}, ConnInfo{Host: host, StartedAt: base.Add(time.Duration(i) * time.Second)})
 		_ = id
 	}
 	snap := r.snapshot()
@@ -42,7 +43,7 @@ func TestConnRegistryNewestFirst(t *testing.T) {
 func TestConnRegistryBounded(t *testing.T) {
 	r := newConnRegistry()
 	for i := 0; i < maxTrackedConns+10; i++ {
-		r.register(ConnInfo{Host: "h", StartedAt: time.Now()})
+		r.register(fakeConn{}, ConnInfo{Host: "h", StartedAt: time.Now()})
 	}
 	if got := len(r.snapshot()); got != maxTrackedConns {
 		t.Fatalf("registry must stay bounded at %d entries, got %d", maxTrackedConns, got)
@@ -84,6 +85,86 @@ func TestTrackConnCounters(t *testing.T) {
 	if got := len(p.ActiveConnections()); got != 0 {
 		t.Fatalf("entry must be removed on close, got %d", got)
 	}
+}
+
+func TestCloseConnectionClosesPeerAndRemovesEntry(t *testing.T) {
+	p := NewProxyServer("127.0.0.1:0")
+	client, peer := net.Pipe()
+	defer peer.Close()
+	p.trackConn(client, "https", "a.com", "1.2.3.4:443", Rule{}, "direct")
+
+	snap := p.ActiveConnections()
+	if len(snap) != 1 {
+		t.Fatalf("expected 1 tracked conn, got %d", len(snap))
+	}
+	id := snap[0].ID
+	if id == 0 {
+		t.Fatal("ActiveConnections must expose the tracked connection id")
+	}
+
+	if !p.CloseConnection(id) {
+		t.Fatal("CloseConnection must report the tracked connection")
+	}
+
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("peer read error = %v, want io.EOF", err)
+	}
+	if got := len(p.ActiveConnections()); got != 0 {
+		t.Fatalf("entry must be removed after CloseConnection, got %d", got)
+	}
+	if p.CloseConnection(id) {
+		t.Fatal("second CloseConnection must return false")
+	}
+	if p.CloseConnection(id + 1000) {
+		t.Fatal("CloseConnection on an unknown id must return false")
+	}
+}
+
+func TestCloseConnectionAndTrackingConnCloseShareIdempotentPath(t *testing.T) {
+	t.Run("forced then normal", func(t *testing.T) {
+		p := NewProxyServer("127.0.0.1:0")
+		client, peer := net.Pipe()
+		defer peer.Close()
+		wrapped := p.trackConn(client, "https", "a.com", "", Rule{}, "direct")
+		id := p.ActiveConnections()[0].ID
+
+		if !p.CloseConnection(id) {
+			t.Fatal("CloseConnection must report the tracked connection")
+		}
+		if err := wrapped.Close(); err != nil {
+			t.Fatalf("trackingConn.Close after CloseConnection: %v", err)
+		}
+		if err := wrapped.Close(); err != nil {
+			t.Fatalf("second trackingConn.Close: %v", err)
+		}
+		_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatalf("peer read error = %v, want io.EOF", err)
+		}
+	})
+
+	t.Run("normal then forced", func(t *testing.T) {
+		p := NewProxyServer("127.0.0.1:0")
+		client, peer := net.Pipe()
+		defer peer.Close()
+		wrapped := p.trackConn(client, "https", "a.com", "", Rule{}, "direct")
+		id := p.ActiveConnections()[0].ID
+
+		if err := wrapped.Close(); err != nil {
+			t.Fatalf("trackingConn.Close: %v", err)
+		}
+		if err := wrapped.Close(); err != nil {
+			t.Fatalf("second trackingConn.Close: %v", err)
+		}
+		if p.CloseConnection(id) {
+			t.Fatal("CloseConnection after normal close must return false")
+		}
+		_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatalf("peer read error = %v, want io.EOF", err)
+		}
+	})
 }
 
 func TestRuleSource(t *testing.T) {
