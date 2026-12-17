@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // TestFetchIPsFromURLParsesPlainText 订阅链接按纯文本解析：注释与空行跳过、
@@ -190,5 +191,48 @@ func TestUpdateIPsStripsRemarkForNormalizedAddress(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("CandidateAddrs did not contain %q, got %v", want, p.CandidateAddrs("443", ""))
+	}
+}
+
+// TestTriggerHealthCheckWithoutStart 验证设置页手动点击测速时，即使池从未 Start，
+// TriggerHealthCheck 仍会跑一次有界探测并写回 Latency（issue #256 follow-up）。
+func TestTriggerHealthCheckWithoutStart(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	p := NewCloudflarePool([]string{ln.Addr().String()})
+	// 故意不调用 Start：构造期 UpdateIPs 触发的 spawnCheck 在未运行时会被跳过。
+	defer p.Stop()
+
+	p.TriggerHealthCheck()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		gotLatency := ""
+		for _, s := range p.GetAllIPsWithStats() {
+			if s.Latency != "" {
+				gotLatency = s.Latency
+				break
+			}
+		}
+		if gotLatency != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("TriggerHealthCheck did not produce latency on a never-started pool")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

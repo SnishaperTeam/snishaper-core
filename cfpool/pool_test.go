@@ -90,3 +90,64 @@ func TestFetchCDNIPsParsesValidResponse(t *testing.T) {
 		t.Fatalf("unexpected IPs: %v", ips)
 	}
 }
+
+// TestStopBlocksConcurrentManualCheck 验证从未 Start 的池在 Stop 期间，
+// 并发 TriggerHealthCheck 不能开启第二轮手动探测（issue #256 follow-up）。
+// 用受控的 manualDone 通道让 Stop 阻塞在等待处，构造确定性的并发窗口。
+func TestStopBlocksConcurrentManualCheck(t *testing.T) {
+	p := NewCloudflarePool([]string{"1.2.3.4"}) // 故意不 Start
+
+	// 模拟一次在飞的手动探测：Stop 会等这个通道，形成 stopping=true
+	// 但 Stop 尚未返回的确定性窗口。
+	firstDone := make(chan struct{})
+	var closeOnce sync.Once
+	closeFirst := func() { closeOnce.Do(func() { close(firstDone) }) }
+	t.Cleanup(closeFirst)
+
+	p.mu.Lock()
+	p.manualDone = firstDone
+	p.mu.Unlock()
+
+	stopReturned := make(chan struct{})
+	go func() {
+		p.Stop()
+		close(stopReturned)
+	}()
+
+	// Stop 必须先置 stopping，随后阻塞在 firstDone 上。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		p.mu.RLock()
+		stopping := p.stopping
+		p.mu.RUnlock()
+		if stopping {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Stop did not set stopping for a never-started pool")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Stop 在飞时触发检查，不得开启第二轮手动探测。
+	p.TriggerHealthCheck()
+	p.mu.RLock()
+	startedSecond := p.manualDone != firstDone
+	p.mu.RUnlock()
+	if startedSecond {
+		t.Fatal("TriggerHealthCheck started a second manual pass while Stop was in progress")
+	}
+	select {
+	case <-stopReturned:
+		t.Fatal("Stop returned before the in-flight manual pass finished")
+	default:
+	}
+
+	// 放行在飞的探测，Stop 必须随之返回。
+	closeFirst()
+	select {
+	case <-stopReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return after the in-flight manual pass finished")
+	}
+}

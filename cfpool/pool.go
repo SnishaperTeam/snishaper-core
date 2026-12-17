@@ -37,7 +37,10 @@ type CloudflarePool struct {
 	stopChan  chan struct{}
 	running   bool
 	stopping  bool
-	wg        sync.WaitGroup // Track goroutine lifecycle
+	wg        sync.WaitGroup // Track background loop + its checks
+	// manualDone is non-nil while a manual (pool not running) health-check
+	// pass is in flight. Stop waits on it so it never returns mid-write.
+	manualDone chan struct{}
 
 	// 最快 IP 缓存及 5分钟的过期时间
 	bestIP       string
@@ -123,19 +126,28 @@ func (p *CloudflarePool) Start() {
 	}()
 }
 
-// Stop halts the background health-check loop.
+// Stop halts the background health-check loop and waits for any in-flight
+// manual check before returning, so no health check writes stats afterwards.
 func (p *CloudflarePool) Stop() {
 	p.mu.Lock()
-	if !p.running {
-		p.mu.Unlock()
-		return
-	}
-	p.running = false
+	// Set stopping unconditionally: a never-started pool can still have a
+	// manual check in flight, and a TriggerHealthCheck racing with Stop must
+	// be refused before it can start a second pass (issue #256 follow-up).
 	p.stopping = true
-	close(p.stopChan)
+	if p.running {
+		p.running = false
+		close(p.stopChan)
+	}
+	// Capture the manual check under the same lock that sets stopping, so a
+	// concurrent TriggerHealthCheck cannot start one after we begin waiting.
+	done := p.manualDone
 	p.mu.Unlock()
 
-	p.wg.Wait() // Wait for goroutine to exit
+	p.wg.Wait() // Wait for the background loop to exit (no-op when never started).
+	if done != nil {
+		<-done
+	}
+
 	p.mu.Lock()
 	p.stopping = false
 	p.mu.Unlock()
@@ -276,9 +288,42 @@ func (p *CloudflarePool) healthCheckLoop() {
 	}
 }
 
-// TriggerHealthCheck wakes the background loop for an immediate health-check pass.
+// TriggerHealthCheck requests an immediate health-check pass. When the pool is
+// running it wakes the background loop via spawnCheck, keeping the periodic
+// loop semantics intact. When the pool was never Start()ed (e.g. the Settings
+// "Test" button) it runs one bounded checkAllIPs pass on its own, tracked by
+// manualDone rather than wg so Add can never race with Stop's wg.Wait.
 func (p *CloudflarePool) TriggerHealthCheck() {
-	p.spawnCheck()
+	p.mu.Lock()
+	if p.stopping {
+		p.mu.Unlock()
+		return
+	}
+	if p.running {
+		p.mu.Unlock()
+		p.spawnCheck()
+		return
+	}
+	if p.manualDone != nil {
+		// A manual pass is already in flight; one pass per trigger is enough.
+		p.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	p.manualDone = done
+	p.mu.Unlock()
+
+	go func() {
+		defer func() {
+			p.mu.Lock()
+			if p.manualDone == done {
+				p.manualDone = nil
+			}
+			p.mu.Unlock()
+			close(done)
+		}()
+		p.checkAllIPs()
+	}()
 }
 
 // RemoveInvalidIPs drops IPs that failed health checks and returns how many were removed.
