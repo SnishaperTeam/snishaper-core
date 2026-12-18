@@ -124,6 +124,18 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt would change these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
       - name: Build
         run: go build ./...
 
@@ -136,6 +148,9 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Test (with_gvisor)
+        run: go test -tags with_gvisor ./...
+
       - name: Write build summary
         if: always()
         continue-on-error: true
@@ -145,8 +160,50 @@ jobs:
           bash .github/scripts/ci/build-summary.sh record \
             --project snishaper-core \
             --target "test ${{ matrix.os }}" \
-            --tasks "build, vet, test" \
+            --tasks "build, vet, test, test-with-gvisor" \
             --runner "${{ matrix.os }}" \
+            --outcome "${{ job.status }}" \
+            --cache-hit "${{ steps.go.outputs.cache-hit }}"
+
+  # ------------------------------------------------------------------
+  # Race detection runs once on Linux. The three-OS matrix above already
+  # covers platform-specific build and behavior; repeating a race build on
+  # every OS triples the expensive part without finding new shared-state
+  # errors in this library.
+  # ------------------------------------------------------------------
+  race:
+    name: race (ubuntu-latest)
+    needs: gate
+    if: >-
+      always() && !cancelled() &&
+      (github.event_name != 'pull_request' || needs.gate.outputs.proceed == 'true')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+
+      - name: Race test
+        run: go test -race ./...
+
+      - name: Race test (with_gvisor)
+        run: go test -race -tags with_gvisor ./...
+
+      - name: Write build summary
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/ci/build-summary.sh record \
+            --project snishaper-core \
+            --target "race ubuntu-latest" \
+            --tasks "race-test, race-test-with-gvisor" \
+            --runner "ubuntu-latest" \
             --outcome "${{ job.status }}" \
             --cache-hit "${{ steps.go.outputs.cache-hit }}"
 
@@ -158,7 +215,7 @@ jobs:
   # ------------------------------------------------------------------
   ci:
     name: ci
-    needs: [gate, test]
+    needs: [gate, test, race]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     permissions:
