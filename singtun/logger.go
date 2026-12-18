@@ -57,8 +57,9 @@ func (h *logfHandler) Handle(_ context.Context, r slog.Record) error {
 
 // WithAttrs 忽略属性并返回自身。
 func (h *logfHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
 // WithGroup 忽略分组并返回自身。
-func (h *logfHandler) WithGroup(string) slog.Handler      { return h }
+func (h *logfHandler) WithGroup(string) slog.Handler { return h }
 
 // singTunLogger 适配 sing-tun 的日志接口，输出经 slog 分级后桥接回 logf。
 type singTunLogger struct {
@@ -67,16 +68,22 @@ type singTunLogger struct {
 
 // Trace 输出 trace 日志（映射到 debug 级别）。
 func (l *singTunLogger) Trace(args ...any) { l.output(slog.LevelDebug, "trace", args...) }
+
 // Debug 输出 debug 级别日志。
 func (l *singTunLogger) Debug(args ...any) { l.output(slog.LevelDebug, "debug", args...) }
+
 // Info 输出 info 级别日志。
-func (l *singTunLogger) Info(args ...any)  { l.output(slog.LevelInfo, "info", args...) }
+func (l *singTunLogger) Info(args ...any) { l.output(slog.LevelInfo, "info", args...) }
+
 // Warn 输出 warn 级别日志。
-func (l *singTunLogger) Warn(args ...any)  { l.output(slog.LevelWarn, "warn", args...) }
+func (l *singTunLogger) Warn(args ...any) { l.output(slog.LevelWarn, "warn", args...) }
+
 // Error 输出 error 级别日志。
 func (l *singTunLogger) Error(args ...any) { l.output(slog.LevelError, "error", args...) }
+
 // Fatal 输出 fatal 日志（映射到 error 级别）。
 func (l *singTunLogger) Fatal(args ...any) { l.output(slog.LevelError, "fatal", args...) }
+
 // Panic 输出 panic 日志（映射到 error 级别）。
 func (l *singTunLogger) Panic(args ...any) { l.output(slog.LevelError, "panic", args...) }
 

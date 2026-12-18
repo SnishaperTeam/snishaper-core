@@ -158,4 +158,3 @@ func (p *ProxyServer) secureOverTunnel(tunnel net.Conn, cr *connectResult) (net.
 	}
 	return uconn, nil
 }
-

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/SnishaperTeam/snishaper-core/atomicfile"
 	"github.com/SnishaperTeam/snishaper-core/config"
 	"github.com/SnishaperTeam/snishaper-core/dohresolver"
-	"github.com/SnishaperTeam/snishaper-core/atomicfile"
 	"github.com/SnishaperTeam/snishaper-core/log"
 	"github.com/SnishaperTeam/snishaper-core/quicrewrite"
 	"github.com/SnishaperTeam/snishaper-core/subscription"
@@ -39,16 +39,16 @@ type RuleManager struct {
 	autoEnableSysProxyOnAutoStart bool
 	autoUpdateRules               bool
 
-	listenPort           string
-	listenAddress        string
-	echProfiles          []ECHProfile
-	nat64Profiles        []NAT64Profile
+	listenPort        string
+	listenAddress     string
+	echProfiles       []ECHProfile
+	nat64Profiles     []NAT64Profile
 	autoRouter        *AutoRouter
 	autoRoutingConfig AutoRoutingConfig
 	mu                sync.RWMutex
 	// ruleIdx 在 SetRules 时与 rules 一同重建，加速 matchRuleDetailed 的
 	// 热路径（详见 ruleIndex 注释）。collect 路径（ExplainMatch）不走索引。
-	ruleIdx *ruleIndex
+	ruleIdx              *ruleIndex
 	routeEventCallback   func(domain, mode string)
 	onConfigSaved        func()
 	language             string
@@ -319,6 +319,7 @@ func (r *RuleManager) MatchQUICStrategies(host string) (quicrewrite.Strategies, 
 // processRuleBonus outranks every domain score class so per-application rules
 // always win over domain rules for their processes.
 const processRuleBonus = 1 << 20
+
 // matchRuleDetailed is the real matching pipeline. matchRule (real traffic)
 // and ExplainMatch (simulated queries) both land here so the explanation can
 // never drift from the engine. process is the client process base name for
@@ -883,7 +884,7 @@ func (rm *RuleManager) buildRules() {
 				NAT64Enabled:       sg.NAT64Enabled,
 				NAT64ProfileID:     sg.NAT64ProfileID,
 				Frag:               sg.Frag,
-			QUIC:               sg.QUIC,
+				QUIC:               sg.QUIC,
 			}
 			rm.rules = append(rm.rules, rule)
 		}

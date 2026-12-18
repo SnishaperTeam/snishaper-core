@@ -70,8 +70,8 @@ type Handler struct {
 	// fake-ip UDP 命中重写策略时，Initial 按站点规则重写后直连真实服务器，
 	// 而非丢弃等浏览器回退 TCP。
 	quicRewrite QUICRewriteFunc
-	mu       sync.Mutex
-	live     map[net.Conn]struct{}
+	mu          sync.Mutex
+	live        map[net.Conn]struct{}
 	// livePacket 与 live 分开统计：packet conn 的关闭语义不同，
 	// Close 需要分别等待，混在一起会漏关其中一类。
 	livePacket map[N.PacketConn]struct{}
@@ -982,7 +982,7 @@ func isTimeout(err error) bool {
 // 退出条件有三个，任一满足即结束：
 //  1. 任一方向出现真实 socket 错误（含 NAT 关闭会话导致的 io.ErrClosedPipe）
 //  2. ctx 被取消
-//	3. 两个方向都静默超过 TTL —— 这是本函数新增的兜底，修复 socket 泄漏
+//  3. 两个方向都静默超过 TTL —— 这是本函数新增的兜底，修复 socket 泄漏
 //
 // rewrite（可为 nil）只作用于客户端 → 上游方向：QUIC Initial 重写等逐包
 // 改写发生在这里；非 Initial 或解析失败时由 rewrite 自身 fail-open 原样放行。
@@ -1033,16 +1033,16 @@ func (h *Handler) relayUDP(ctx context.Context, conn N.PacketConn, peer udpRelay
 				}
 				return
 			}
-		touch()
+			touch()
 
-		payload := packetBuf.Bytes()
-		if rewrite != nil {
-			// fail-open：非可重写包时 ok=false，payload 保持原样
-			if out, ok := rewrite(payload); ok {
-				payload = out
+			payload := packetBuf.Bytes()
+			if rewrite != nil {
+				// fail-open：非可重写包时 ok=false，payload 保持原样
+				if out, ok := rewrite(payload); ok {
+					payload = out
+				}
 			}
-		}
-		_, err = peer.WriteTo(payload, destUDPAddr)
+			_, err = peer.WriteTo(payload, destUDPAddr)
 			packetBuf.Release()
 			if err != nil {
 				h.logger.Warn("failed to forward UDP", "error", err)

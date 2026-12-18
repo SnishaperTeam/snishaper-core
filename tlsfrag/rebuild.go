@@ -197,7 +197,7 @@ func fixupLengths(out []byte, l ClientHelloLayout, delta int) {
 	recordLen := int(binary.BigEndian.Uint16(out[l.RecordLenAt:l.RecordLenAt+2])) + delta
 	binary.BigEndian.PutUint16(out[l.RecordLenAt:l.RecordLenAt+2], uint16(recordLen))
 
-	hs := int(uint32(out[l.HandshakeLenAt])<<16 | uint32(out[l.HandshakeLenAt+1])<<8 | uint32(out[l.HandshakeLenAt+2])) + delta
+	hs := int(uint32(out[l.HandshakeLenAt])<<16|uint32(out[l.HandshakeLenAt+1])<<8|uint32(out[l.HandshakeLenAt+2])) + delta
 	out[l.HandshakeLenAt] = byte(hs >> 16)
 	out[l.HandshakeLenAt+1] = byte(hs >> 8)
 	out[l.HandshakeLenAt+2] = byte(hs)

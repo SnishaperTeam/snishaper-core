@@ -37,11 +37,11 @@ var cloudflareCIDRStrings = []string{
 // AutoRouter makes per-request routing decisions for domains not covered by
 // manual SiteGroup rules.
 type AutoRouter struct {
-	config   AutoRoutingConfig
-	configMu sync.RWMutex
-	gfwList  *gfwlist.GFWList
-	cfNets   []*net.IPNet
-	cfCache  map[string]cfCacheEntry
+	config    AutoRoutingConfig
+	configMu  sync.RWMutex
+	gfwList   *gfwlist.GFWList
+	cfNets    []*net.IPNet
+	cfCache   map[string]cfCacheEntry
 	cfCacheMu sync.RWMutex
 	// cfInflight dedupes concurrent IsCloudflare lookups per host (singleflight):
 	// the first caller runs the DoH query, late callers wait and reuse its result.

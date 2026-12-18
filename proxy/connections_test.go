@@ -52,9 +52,9 @@ func TestConnRegistryBounded(t *testing.T) {
 
 type fakeConn struct{ net.Conn }
 
-func (fakeConn) Read(b []byte) (int, error) { return len(b), nil }
+func (fakeConn) Read(b []byte) (int, error)  { return len(b), nil }
 func (fakeConn) Write(b []byte) (int, error) { return len(b), nil }
-func (fakeConn) Close() error             { return nil }
+func (fakeConn) Close() error                { return nil }
 
 func TestTrackConnCounters(t *testing.T) {
 	p := NewProxyServer("127.0.0.1:0")

@@ -663,7 +663,7 @@ func TestLayersApplyAndComputeUnit(t *testing.T) {
 	user := UserRulesConfig{
 		SiteGroups: []SiteGroup{
 			{ID: "2", Name: "two-mine", Website: "two-mine", Enabled: true}, // override
-			{ID: "3", Name: "three", Website: "three", Enabled: true},      // standalone
+			{ID: "3", Name: "three", Website: "three", Enabled: true},       // standalone
 		},
 		DeletedSiteGroups: []string{"1"},
 	}

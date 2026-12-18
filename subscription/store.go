@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SnishaperTeam/snishaper-core/config"
 	"github.com/SnishaperTeam/snishaper-core/atomicfile"
+	"github.com/SnishaperTeam/snishaper-core/config"
 )
 
 // DefaultSubscriptionID is the built-in entry that keeps the shipped rules and

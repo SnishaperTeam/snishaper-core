@@ -26,8 +26,8 @@ func benchRuleManager(b *testing.B, n int, processRules int) *RuleManager {
 	rules := make([]Rule, 0, n+processRules)
 	for i := 0; i < n; i++ {
 		rules = append(rules, Rule{
-			Domain: fmt.Sprintf("site-%d.example.com", i),
-			Mode:   "direct",
+			Domain:  fmt.Sprintf("site-%d.example.com", i),
+			Mode:    "direct",
 			Enabled: true,
 		})
 	}
