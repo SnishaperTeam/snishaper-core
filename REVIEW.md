@@ -1,7 +1,7 @@
 ---
 extends:
-- acme/review-guidelines:core.md
-- acme/review-guidelines:backend/api.md
+- SnishaperTeam/review-guidelines:core.md
+- SnishaperTeam/review-guidelines:backend/api.md
 ---
 
 # REVIEW.md
