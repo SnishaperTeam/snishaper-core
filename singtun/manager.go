@@ -39,7 +39,7 @@ type Manager struct {
 	udpRelay UDPRelay
 	// quicRewrite 是可选的 QUIC Initial 重写钩子：fake-ip UDP 命中重写策略时
 	// 按站点规则重写后直连真实服务器（CircumVolve QUIC rewrite）。
-	quicRewrite QUICRewriteFunc
+	quicRewrite    QUICRewriteFunc
 	ifaceConfig    netiface.Config
 	iface          *netiface.Selector
 	networkMonitor tun.NetworkUpdateMonitor
@@ -55,6 +55,10 @@ type Manager struct {
 	// 单测注入小值验证有界返回。
 	closeTimeout time.Duration
 	closeHardCap time.Duration
+	// dumpGoroutinesFn is the leak diagnostic used after a close timeout.
+	// Injecting it lets lifecycle tests isolate the bounded-close contract
+	// from the cost of collecting a process-wide stack dump.
+	dumpGoroutinesFn func(func(string))
 }
 
 // SetUDPRelay 注入 UDP 隧道（订阅节点）。必须在 Start 之前调用；
@@ -99,13 +103,14 @@ func NewManagerFor(brand config.Brand, resolver *dohresolver.FailoverResolver, l
 
 func newManager(brand config.Brand, resolver *dohresolver.FailoverResolver, logf func(string)) *Manager {
 	return &Manager{
-		brand:        brand.Resolve(),
-		resolver:     resolver,
-		logf:         logf,
-		logger:       newBridgedLogger(logf),
-		iface:        netiface.NewSelector(),
-		closeTimeout: 10 * time.Second,
-		closeHardCap: 30 * time.Second,
+		brand:            brand.Resolve(),
+		resolver:         resolver,
+		logf:             logf,
+		logger:           newBridgedLogger(logf),
+		iface:            netiface.NewSelector(),
+		closeTimeout:     10 * time.Second,
+		closeHardCap:     30 * time.Second,
+		dumpGoroutinesFn: dumpGoroutines,
 	}
 }
 
@@ -409,7 +414,7 @@ func (m *Manager) releaseLocked() {
 		m.logger.Info("release: closing tun")
 		outcome := closeWithTimeout("tun", m.tun.Close, m.closeTimeout, m.closeHardCap, m.logf)
 		if outcome != closeClean {
-			dumpGoroutines(m.logf)
+			m.dumpGoroutinesFn(m.logf)
 		}
 		m.tun = nil
 		m.logger.Info("release: tun close stage done", "elapsed", time.Since(start).String())

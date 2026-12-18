@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,4 +113,97 @@ func TestProxyServerStartStopIdempotent(t *testing.T) {
 	if err := p.Stop(); err != nil {
 		t.Fatalf("second stop must be no-op: %v", err)
 	}
+}
+
+// TestProxyServerConcurrentStop verifies that embedders can fan out shutdowns
+// without racing on listener state. Every caller must see the same result.
+func TestProxyServerConcurrentStop(t *testing.T) {
+	rm := newTestRuleManager(t)
+	p := proxy.NewProxyServer("127.0.0.1:"+strconv.Itoa(freePort(t)), proxy.WithRuleManager(rm))
+	if err := p.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	const callers = 8
+	start := make(chan struct{})
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- p.Stop()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent stop: %v", err)
+		}
+	}
+	if p.IsRunning() {
+		t.Fatal("server still running after concurrent stops")
+	}
+}
+
+// TestProxyServerRestartAfterStop checks that a stopped server can be started
+// again on the same address, which is the reload path used by embedders.
+func TestProxyServerRestartAfterStop(t *testing.T) {
+	rm := newTestRuleManager(t)
+	addr := "127.0.0.1:" + strconv.Itoa(freePort(t))
+	p := proxy.NewProxyServer(addr, proxy.WithRuleManager(rm))
+	if err := p.Start(); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	if err := p.Stop(); err != nil {
+		t.Fatalf("first stop: %v", err)
+	}
+	if err := p.Start(); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if !p.IsRunning() {
+		t.Fatal("server not running after restart")
+	}
+	if err := p.Stop(); err != nil {
+		t.Fatalf("final stop: %v", err)
+	}
+}
+
+// TestProxyServerStartWithOccupiedPort checks that a bind failure leaves the
+// server stopped and does not require a compensating Stop from the caller.
+func TestProxyServerStartWithOccupiedPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve port: %v", err)
+	}
+	defer ln.Close()
+
+	rm := newTestRuleManager(t)
+	p := proxy.NewProxyServer(ln.Addr().String(), proxy.WithRuleManager(rm))
+	if err := p.Start(); err == nil {
+		_ = p.Stop()
+		t.Fatal("start on occupied port must fail")
+	}
+	if p.IsRunning() {
+		t.Fatal("server reports running after failed listen")
+	}
+	if err := p.Stop(); err != nil {
+		t.Fatalf("stop after failed listen: %v", err)
+	}
+}
+
+func newTestRuleManager(t *testing.T) *proxy.RuleManager {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rm := proxy.NewRuleManager(filepath.Join(dir, "settings.json"), filepath.Join(dir, "rules.json"))
+	if err := rm.LoadConfig(); err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	return rm
 }

@@ -162,6 +162,7 @@ func TestStopIsBoundedWhenTunCloseHangs(t *testing.T) {
 	m := NewManager(nil, func(string) {})
 	m.closeTimeout = 30 * time.Millisecond
 	m.closeHardCap = 100 * time.Millisecond
+	m.dumpGoroutinesFn = func(func(string)) {}
 	cleaned := 0
 	m.cleanAdaptersFn = func(func(string)) int { cleaned++; return 0 }
 
@@ -178,6 +179,8 @@ func TestStopIsBoundedWhenTunCloseHangs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Stop must succeed even when tun.Close hangs, got %v", err)
 		}
+		// The goroutine dump is diagnostic and is replaced above; it must not
+		// be part of the bounded-close contract.
 		if elapsed := time.Since(start); elapsed > 3*time.Second {
 			t.Fatalf("Stop must be bounded even when tun.Close hangs, took %v", elapsed)
 		}
