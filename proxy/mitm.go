@@ -472,6 +472,10 @@ func (p *ProxyServer) applyECHConfig(host string, rule Rule, config []byte, sour
 	p.tracef("[Upstream] Applied ECH config host=%s profile=%s source=%s len=%d", host, rule.ECHProfileID, source, len(config))
 }
 
+// quicDialFunc mirrors the http3.Transport dialer shape so a local,
+// deterministic dialer can be injected by tests. Production uses quic.DialAddr.
+type quicDialFunc func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error)
+
 // NewQUICRoundTripper creates an HTTP/3 transport dialing through the rule with NAT64 mapping.
 func (p *ProxyServer) NewQUICRoundTripper(host string, rule Rule) (*http3.Transport, error) {
 	return p.NewQUICRoundTripperWithDialCallback(host, rule, nil)
@@ -482,10 +486,22 @@ func (p *ProxyServer) NewQUICRoundTripper(host string, rule Rule) (*http3.Transp
 // connection. onDial, when non-nil, is called once with the dialed ip:port so
 // callers can backfill the connection viewer's destination address.
 func (p *ProxyServer) NewQUICRoundTripperWithDialCallback(host string, rule Rule, onDial func(string)) (*http3.Transport, error) {
-	targetAddr := net.JoinHostPort(host, "443")
-	dialCandidates := p.buildDialCandidates(context.Background(), host, targetAddr, rule, "quic")
-	if len(dialCandidates) == 0 {
-		dialCandidates = []string{targetAddr}
+	return p.newQUICRoundTripper(host, rule, onDial, nil, nil)
+}
+
+// newQUICRoundTripper builds the transport. onDial, when non-nil, receives the
+// candidate address only after a successful QUIC dial. dial and candidates are
+// injection seams; production passes nil for both.
+func (p *ProxyServer) newQUICRoundTripper(host string, rule Rule, onDial func(string), dial quicDialFunc, candidates []string) (*http3.Transport, error) {
+	if dial == nil {
+		dial = quic.DialAddr
+	}
+	if candidates == nil {
+		targetAddr := net.JoinHostPort(host, "443")
+		candidates = p.buildDialCandidates(context.Background(), host, targetAddr, rule, "quic")
+		if len(candidates) == 0 {
+			candidates = []string{targetAddr}
+		}
 	}
 
 	// NAT64：规则启用 NAT64 时把 QUIC 拨号候选映射为 NAT64 地址。
@@ -493,7 +509,7 @@ func (p *ProxyServer) NewQUICRoundTripperWithDialCallback(host string, rule Rule
 	if rule.NAT64Enabled && rule.NAT64ProfileID != "" && p.rules != nil {
 		if prefix := p.rules.GetNAT64PrefixByID(rule.NAT64ProfileID); prefix != "" {
 			var mapped []string
-			for _, candidate := range dialCandidates {
+			for _, candidate := range candidates {
 				cHost, cPort, err := net.SplitHostPort(candidate)
 				if err != nil {
 					cHost = candidate
@@ -504,7 +520,7 @@ func (p *ProxyServer) NewQUICRoundTripperWithDialCallback(host string, rule Rule
 				}
 			}
 			if len(mapped) > 0 {
-				dialCandidates = mapped
+				candidates = mapped
 			}
 		}
 	}
@@ -576,16 +592,16 @@ func (p *ProxyServer) NewQUICRoundTripperWithDialCallback(host string, rule Rule
 			// 浏览器关闭连接会取消请求 context，导致候选间拨号被中断
 			// （例如 IPv4 失败后没机会尝试 IPv6）。每个候选独立计时 8s。
 			var errs []string
-			for _, candidate := range dialCandidates {
+			for _, candidate := range candidates {
 				dialCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				conn, err := quic.DialAddr(dialCtx, candidate, tlsCfg, cfg)
+				conn, err := dial(dialCtx, candidate, tlsCfg, cfg)
 				cancel()
 				if err == nil {
-					cs := conn.ConnectionState().TLS
-					p.tracef("[QUIC] H3 dial success host=%s addr=%s sni=%s alpn=%s echAccepted=%v", host, candidate, tlsCfg.ServerName, cs.NegotiatedProtocol, cs.ECHAccepted)
 					if onDial != nil {
 						onDial(candidate)
 					}
+					cs := conn.ConnectionState().TLS
+					p.tracef("[QUIC] H3 dial success host=%s addr=%s sni=%s alpn=%s echAccepted=%v", host, candidate, tlsCfg.ServerName, cs.NegotiatedProtocol, cs.ECHAccepted)
 					return conn, nil
 				}
 				errs = append(errs, fmt.Sprintf("%s: %v", candidate, err))

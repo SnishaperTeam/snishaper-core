@@ -40,7 +40,10 @@ type connRegistry struct {
 }
 
 type trackedEntry struct {
-	info ConnInfo // immutable after registration; counters live below
+	// info is guarded by connRegistry.mu. DstAddr may be filled in after
+	// registration once the upstream dial actually succeeds; all other
+	// fields stay immutable. Counters live below.
+	info ConnInfo
 	up   atomic.Int64
 	down atomic.Int64
 	elem *list.Element
@@ -130,19 +133,14 @@ func (r *connRegistry) close(id uint64) (bool, error) {
 
 func (r *connRegistry) snapshot() []ConnInfo {
 	r.mu.RLock()
-	entries := make([]*trackedEntry, 0, len(r.entries))
+	out := make([]ConnInfo, 0, len(r.entries))
 	for _, e := range r.entries {
-		entries = append(entries, e)
-	}
-	r.mu.RUnlock()
-
-	out := make([]ConnInfo, 0, len(entries))
-	for _, e := range entries {
 		info := e.info
 		info.BytesUp = e.up.Load()
 		info.BytesDown = e.down.Load()
 		out = append(out, info)
 	}
+	r.mu.RUnlock()
 	// Newest first: the viewer refreshes on an interval and the most recent
 	// connections are the ones the user is looking for.
 	sort.Slice(out, func(i, j int) bool {
