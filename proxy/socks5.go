@@ -157,7 +157,11 @@ func (p *ProxyServer) handleSocks5Connect(ctx context.Context, writer io.Writer,
 			writer: writer,
 		}
 		_ = hijackConn.SetDeadline(time.Time{})
-		p.handleQUICMITM(hijackConn, cr.targetHost, cr.rule)
+		var setDst func(string)
+		if tracked, ok := clientConn.(*trackingConn); ok {
+			setDst = tracked.SetDstAddr
+		}
+		p.handleQUICMITM(hijackConn, cr.targetHost, cr.rule, setDst)
 		return nil
 	}
 

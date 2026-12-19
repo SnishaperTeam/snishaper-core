@@ -77,7 +77,11 @@ func (p *ProxyServer) handleConnect(w http.ResponseWriter, req *http.Request, ru
 		clientConn = wrapHijackedConn(clientConn, rw)
 		_ = clientConn.SetDeadline(time.Time{})
 		clientConn = p.trackConn(clientConn, "https", targetHost, "", cr.rule, cr.effectiveMode)
-		p.handleQUICMITM(clientConn, cr.targetHost, cr.rule)
+		var setDst func(string)
+		if tracked, ok := clientConn.(*trackingConn); ok {
+			setDst = tracked.SetDstAddr
+		}
+		p.handleQUICMITM(clientConn, cr.targetHost, cr.rule, setDst)
 		return
 	}
 

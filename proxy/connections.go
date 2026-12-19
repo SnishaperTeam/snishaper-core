@@ -74,6 +74,21 @@ func (r *connRegistry) register(conn net.Conn, info ConnInfo) (uint64, *trackedE
 	return id, entry
 }
 
+// setDstAddr fills in the dialed destination of a previously registered
+// connection. Some modes (e.g. QUIC replay) only learn the upstream address
+// after the tunnel starts, so the address is backfilled on first successful
+// dial. The update is skipped if the entry was already evicted or closed.
+func (r *connRegistry) setDstAddr(id uint64, addr string) {
+	if addr == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.entries[id]; ok {
+		entry.info.DstAddr = addr
+	}
+}
+
 // detachLocked unlinks entry from the registry. The caller must hold r.mu.
 func (r *connRegistry) detachLocked(entry *trackedEntry, id uint64) {
 	if entry.elem != nil {
@@ -159,6 +174,13 @@ func (c *trackingConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	c.entry.down.Add(int64(n))
 	return n, err
+}
+
+// SetDstAddr backfills the dialed destination address of this tracked
+// connection. It is a no-op after the entry has been evicted or closed, and is
+// safe to call concurrently with snapshot/Close.
+func (c *trackingConn) SetDstAddr(addr string) {
+	c.reg.setDstAddr(c.id, addr)
 }
 
 func (c *trackingConn) Close() error {

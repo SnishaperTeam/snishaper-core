@@ -87,6 +87,37 @@ func TestTrackConnCounters(t *testing.T) {
 	}
 }
 
+func TestTrackingConnSetDstAddrBackfillsSnapshot(t *testing.T) {
+	p := NewProxyServer("127.0.0.1:0")
+	wrapped := p.trackConn(fakeConn{}, "https", "www.bbc.com", "", Rule{Domain: "www.bbc.com", Mode: "quic"}, "quic")
+	tracked, ok := wrapped.(*trackingConn)
+	if !ok {
+		t.Fatalf("trackConn must return *trackingConn, got %T", wrapped)
+	}
+
+	if got := p.ActiveConnections()[0].DstAddr; got != "" {
+		t.Fatalf("initial DstAddr should be empty, got %q", got)
+	}
+
+	tracked.SetDstAddr("")
+	if got := p.ActiveConnections()[0].DstAddr; got != "" {
+		t.Fatalf("empty backfill must be ignored, got %q", got)
+	}
+
+	tracked.SetDstAddr("203.0.113.9:443")
+	if got := p.ActiveConnections()[0].DstAddr; got != "203.0.113.9:443" {
+		t.Fatalf("DstAddr not backfilled, got %q", got)
+	}
+
+	if err := wrapped.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tracked.SetDstAddr("198.51.100.1:443")
+	if got := len(p.ActiveConnections()); got != 0 {
+		t.Fatalf("backfill after close must not resurrect entry, got %d", got)
+	}
+}
+
 func TestCloseConnectionClosesPeerAndRemovesEntry(t *testing.T) {
 	p := NewProxyServer("127.0.0.1:0")
 	client, peer := net.Pipe()

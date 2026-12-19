@@ -474,6 +474,14 @@ func (p *ProxyServer) applyECHConfig(host string, rule Rule, config []byte, sour
 
 // NewQUICRoundTripper creates an HTTP/3 transport dialing through the rule with NAT64 mapping.
 func (p *ProxyServer) NewQUICRoundTripper(host string, rule Rule) (*http3.Transport, error) {
+	return p.NewQUICRoundTripperWithDialCallback(host, rule, nil)
+}
+
+// NewQUICRoundTripperWithDialCallback is like NewQUICRoundTripper and also
+// reports the candidate address that successfully established the QUIC
+// connection. onDial, when non-nil, is called once with the dialed ip:port so
+// callers can backfill the connection viewer's destination address.
+func (p *ProxyServer) NewQUICRoundTripperWithDialCallback(host string, rule Rule, onDial func(string)) (*http3.Transport, error) {
 	targetAddr := net.JoinHostPort(host, "443")
 	dialCandidates := p.buildDialCandidates(context.Background(), host, targetAddr, rule, "quic")
 	if len(dialCandidates) == 0 {
@@ -575,6 +583,9 @@ func (p *ProxyServer) NewQUICRoundTripper(host string, rule Rule) (*http3.Transp
 				if err == nil {
 					cs := conn.ConnectionState().TLS
 					p.tracef("[QUIC] H3 dial success host=%s addr=%s sni=%s alpn=%s echAccepted=%v", host, candidate, tlsCfg.ServerName, cs.NegotiatedProtocol, cs.ECHAccepted)
+					if onDial != nil {
+						onDial(candidate)
+					}
 					return conn, nil
 				}
 				errs = append(errs, fmt.Sprintf("%s: %v", candidate, err))
@@ -588,7 +599,7 @@ func (p *ProxyServer) NewQUICRoundTripper(host string, rule Rule) (*http3.Transp
 	}, nil
 }
 
-func (p *ProxyServer) handleQUICMITM(clientConn net.Conn, host string, rule Rule) {
+func (p *ProxyServer) handleQUICMITM(clientConn net.Conn, host string, rule Rule, setDst func(string)) {
 	defer clientConn.Close()
 	p.tracef("[QUICMode] Handling %s via local H3 replay", host)
 
@@ -609,7 +620,11 @@ func (p *ProxyServer) handleQUICMITM(clientConn net.Conn, host string, rule Rule
 	_ = clientConn.SetDeadline(time.Time{})
 	p.tracef("[QUICMode] TLS handshake OK for %s, negotiated proto: %s", host, clientTLS.ConnectionState().NegotiatedProtocol)
 
-	quicTransport, err := p.NewQUICRoundTripper(host, rule)
+	quicTransport, err := p.NewQUICRoundTripperWithDialCallback(host, rule, func(addr string) {
+		if setDst != nil {
+			setDst(addr)
+		}
+	})
 	if err != nil {
 		p.tracef("[QUICMode] Failed to create HTTP/3 transport: %v", err)
 		return
