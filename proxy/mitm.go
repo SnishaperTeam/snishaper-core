@@ -482,16 +482,17 @@ func (p *ProxyServer) NewQUICRoundTripper(host string, rule Rule) (*http3.Transp
 }
 
 // NewQUICRoundTripperWithDialCallback is like NewQUICRoundTripper and also
-// reports the candidate address that successfully established the QUIC
-// connection. onDial, when non-nil, is called once with the dialed ip:port so
-// callers can backfill the connection viewer's destination address.
+// reports the candidate address for the connection viewer. onDial, when
+// non-nil, is called with the first resolved candidate so the destination is
+// visible even when the dial has not completed, and again with the candidate
+// that actually succeeded so NAT64 and failover can correct the address.
 func (p *ProxyServer) NewQUICRoundTripperWithDialCallback(host string, rule Rule, onDial func(string)) (*http3.Transport, error) {
 	return p.newQUICRoundTripper(host, rule, onDial, nil, nil)
 }
 
 // newQUICRoundTripper builds the transport. onDial, when non-nil, receives the
-// candidate address only after a successful QUIC dial. dial and candidates are
-// injection seams; production passes nil for both.
+// first resolved candidate immediately and the successful candidate on dial.
+// dial and candidates are injection seams; production passes nil for both.
 func (p *ProxyServer) newQUICRoundTripper(host string, rule Rule, onDial func(string), dial quicDialFunc, candidates []string) (*http3.Transport, error) {
 	if dial == nil {
 		dial = quic.DialAddr
@@ -523,6 +524,14 @@ func (p *ProxyServer) newQUICRoundTripper(host string, rule Rule, onDial func(st
 				candidates = mapped
 			}
 		}
+	}
+
+	// The destination IP is already resolved here, before any dial. Publish it
+	// so the connection viewer never shows an empty target while the H3 dial
+	// is in flight or if it fails; the success path below overwrites it with
+	// the candidate that actually connected.
+	if onDial != nil && len(candidates) > 0 {
+		onDial(candidates[0])
 	}
 
 	sniHost := chooseUpstreamSNI(host, rule)

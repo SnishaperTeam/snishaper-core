@@ -111,17 +111,18 @@ func TestQUICBackfillUsesSuccessfulCandidateOnly(t *testing.T) {
 	if conn != goodConn {
 		t.Fatal("transport returned a different connection than the successful candidate")
 	}
-	if len(calls) != 1 || calls[0] != "198.51.100.2:443" {
-		t.Fatalf("onDial calls = %v, want only the successful candidate", calls)
+	if len(calls) != 2 || calls[0] != "198.51.100.1:443" || calls[1] != "198.51.100.2:443" {
+		t.Fatalf("onDial calls = %v, want resolved then successful candidate", calls)
 	}
 	if got := quicSnapshotDstAddr(t, p); got != "198.51.100.2:443" {
-		t.Fatalf("snapshot DstAddr = %q, want successful candidate", got)
+		t.Fatalf("snapshot DstAddr = %q, want successful candidate to overwrite resolved one", got)
 	}
 }
 
-// TestQUICFailedDialDoesNotBackfill verifies that failures leave no address
-// behind and that a later successful dial can still update the same entry.
-func TestQUICFailedDialDoesNotBackfill(t *testing.T) {
+// TestQUICResolvedCandidateIsVisibleBeforeDial verifies that a failed dial
+// still leaves the resolved destination visible, and that a later successful
+// dial can still update the same entry.
+func TestQUICResolvedCandidateIsVisibleBeforeDial(t *testing.T) {
 	addr, closeServer := localQUICServer(t)
 	defer closeServer()
 	goodConn := dialLocalQUIC(t, addr)
@@ -147,21 +148,23 @@ func TestQUICFailedDialDoesNotBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The resolved candidate is published at construction, before any dial.
+	if len(calls) != 1 || calls[0] != "198.51.100.1:443" {
+		t.Fatalf("onDial calls at construction = %v, want resolved candidate", calls)
+	}
+	if got := quicSnapshotDstAddr(t, p); got != "198.51.100.1:443" {
+		t.Fatalf("resolved DstAddr = %q, want visible before dial", got)
+	}
+
 	if _, err := tr.Dial(context.Background(), "h3.example.com:443", tr.TLSClientConfig, tr.QUICConfig); err == nil {
 		t.Fatal("dial must report failure when every candidate fails")
 	}
-	if len(calls) != 0 {
-		t.Fatalf("failed dial invoked onDial: %v", calls)
-	}
-	if got := quicSnapshotDstAddr(t, p); got != "" {
-		t.Fatalf("failed dial polluted DstAddr: %q", got)
+	if got := quicSnapshotDstAddr(t, p); got != "198.51.100.1:443" {
+		t.Fatalf("failed dial changed DstAddr to %q, want resolved candidate kept", got)
 	}
 
 	if _, err := tr.Dial(context.Background(), "h3.example.com:443", tr.TLSClientConfig, tr.QUICConfig); err != nil {
 		t.Fatalf("later dial should succeed: %v", err)
-	}
-	if len(calls) != 1 || calls[0] != "198.51.100.1:443" {
-		t.Fatalf("onDial calls = %v, want one successful backfill", calls)
 	}
 	if got := quicSnapshotDstAddr(t, p); got != "198.51.100.1:443" {
 		t.Fatalf("snapshot DstAddr = %q after successful retry", got)
@@ -277,5 +280,54 @@ func TestNewQUICRoundTripperDialsLocalHTTP3(t *testing.T) {
 	_ = conn.CloseWithError(0, "")
 	if got := len(p.ActiveConnections()); got != 0 {
 		t.Fatalf("untracked transport created %d registry entries", got)
+	}
+}
+
+// TestQUICMultipleConnectionsAllShowResolvedTarget reproduces issue #270:
+// several QUIC tunnels where only some complete their H3 dial. Every tracked
+// row must show a resolved target address, not just the ones that dialed.
+func TestQUICMultipleConnectionsAllShowResolvedTarget(t *testing.T) {
+	addr, closeServer := localQUICServer(t)
+	defer closeServer()
+	goodConn := dialLocalQUIC(t, addr)
+
+	p := NewProxyServer("127.0.0.1:0")
+	const rows = 6
+	tracked := make([]*trackingConn, 0, rows)
+	for i := 0; i < rows; i++ {
+		wrapped := p.trackConn(fakeConn{}, "https", "h3.example.com", "", Rule{Mode: "quic"}, "quic")
+		tracked = append(tracked, wrapped.(*trackingConn))
+	}
+
+	// Odd rows never dial successfully; even rows do.
+	for i, tc := range tracked {
+		target := fmt.Sprintf("198.51.100.%d:443", i+1)
+		dial := func(_ context.Context, _ string, _ *tls.Config, _ *quic.Config) (*quic.Conn, error) {
+			if i%2 == 0 {
+				return goodConn, nil
+			}
+			return nil, errors.New("candidate unreachable")
+		}
+		tr, err := p.newQUICRoundTripper("h3.example.com", Rule{}, tc.SetDstAddr, dial, []string{target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = tr.Dial(context.Background(), "h3.example.com:443", tr.TLSClientConfig, tr.QUICConfig)
+		_ = tr.Close()
+	}
+
+	snap := p.ActiveConnections()
+	if len(snap) != rows {
+		t.Fatalf("tracked rows = %d, want %d", len(snap), rows)
+	}
+	byID := make(map[uint64]ConnInfo, len(snap))
+	for _, info := range snap {
+		byID[info.ID] = info
+	}
+	for i, tc := range tracked {
+		info := byID[tc.id]
+		if info.DstAddr == "" {
+			t.Fatalf("row %d has empty target address (issue #270)", i+1)
+		}
 	}
 }
