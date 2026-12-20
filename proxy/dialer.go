@@ -104,6 +104,9 @@ func (p *ProxyServer) resolveDomainCandidates(ctx context.Context, host, port, d
 	if isLiteralIP(host) {
 		return []string{net.JoinHostPort(host, port)}
 	}
+	if candidates, ok := p.hostsDialCandidates(host, port, dnsMode); ok {
+		return candidates
+	}
 
 	if dnsMode == "system" {
 		ips, err := net.LookupIP(host)
@@ -213,6 +216,11 @@ func (p *ProxyServer) buildDialCandidates(ctx context.Context, targetHost, targe
 		dialPort = defaultPort
 	}
 
+	if hostsCandidates, ok := p.hostsDialCandidates(targetHost, dialPort, rule.DNSMode); ok {
+		p.tracef("[Connect] Respect system hosts: %s -> %v", targetHost, hostsCandidates)
+		return filterUnreachableFamily(hostsCandidates)
+	}
+
 	resolvedUpstream := resolveRuleUpstream(targetHost, rule)
 	isWarpRoute := strings.EqualFold(strings.TrimSpace(resolvedUpstream), "warp")
 
@@ -309,6 +317,9 @@ func (p *ProxyServer) prepareConnect(targetHost, targetAddr string, rule Rule) *
 // dialSubscriptionTunnel 在规则绑定了订阅节点时，把到目标的隧道建好并装入 cr。
 // 返回 ok=false 表示该目标没有绑定节点，调用方继续走候选地址路径。
 func (p *ProxyServer) dialSubscriptionTunnel(cr *connectResult) (bool, error) {
+	if _, ok := p.LookupSystemHosts(cr.targetHost); ok {
+		return false, nil
+	}
 	if conn, ok, err := p.dialThroughSubscription(cr.targetAddr); ok {
 		if err != nil {
 			return true, err
@@ -336,6 +347,15 @@ func (p *ProxyServer) resolveDialCandidates(ctx context.Context, cr *connectResu
 	_, port, _ := net.SplitHostPort(cr.targetAddr)
 	if port == "" {
 		port = "443"
+	}
+	if hostsCandidates, ok := p.hostsDialCandidates(cr.targetHost, port, cr.rule.DNSMode); ok {
+		if len(hostsCandidates) == 0 {
+			return fmt.Errorf("hosts entry for %s has no usable address for dns_mode %q", cr.targetHost, cr.rule.DNSMode)
+		}
+		cr.dialCandidates = hostsCandidates
+		cr.dialAddr = hostsCandidates[0]
+		p.tracef("[Connect] Respect system hosts: %s -> %v", cr.targetHost, hostsCandidates)
+		return nil
 	}
 	var prefix string
 	if cr.rule.NAT64Enabled && cr.rule.NAT64ProfileID != "" {
@@ -477,6 +497,25 @@ func (p *ProxyServer) buildDoHFallbackCandidates(ctx context.Context, cr *connec
 // （换 CDN、IP 被封），而目标域名本身仍可经 DoH 解析出可达地址。回退仍失败
 // 时把最终（通常是拨号超时）错误原样返回，由调用方决定对客户端的响应。
 func (p *ProxyServer) dialUpstream(ctx context.Context, cr *connectResult) error {
+	_, hostsPort, _ := net.SplitHostPort(cr.targetAddr)
+	if hostsPort == "" {
+		hostsPort = "443"
+	}
+	if hostsCandidates, ok := p.hostsDialCandidates(cr.targetHost, hostsPort, cr.rule.DNSMode); ok {
+		if len(hostsCandidates) == 0 {
+			return fmt.Errorf("hosts entry for %s has no usable address for dns_mode %q", cr.targetHost, cr.rule.DNSMode)
+		}
+		p.tracef("[Connect] Respect system hosts: %s -> %v", cr.targetHost, hostsCandidates)
+		conn, dialedAddr, err := p.dialSerial(ctx, p.hostsAdjustedRule(cr.targetHost, cr.rule), hostsCandidates)
+		if err != nil {
+			return err
+		}
+		cr.dialCandidates = hostsCandidates
+		cr.dialAddr = dialedAddr
+		cr.conn = conn
+		return nil
+	}
+
 	// IP 池路径保留 DialParallel 的整池竞速：这条路径的调用方不做二次竞速，
 	// 换成串行拨号会明显拉长建连时间。
 	if pool := p.poolForRule(cr.rule); ipPoolUsable(pool) {
@@ -568,26 +607,39 @@ func (p *ProxyServer) dialWithRule(ctx context.Context, network, addr string, ru
 	tunMode := p.tunMode
 	p.mu.RUnlock()
 	if tunMode {
-		// 如果目标是域名，通过 DoH 解析器解析（不走系统 DNS，系统 DNS 被 TUN 劫持返回 fake-ip）
+		// 如果目标是域名，优先使用系统 hosts 文件；未命中时通过 DoH 解析器解析
+		// （不走系统 DNS，系统 DNS 被 TUN 劫持返回 fake-ip）。
 		// 用 context 标记防止递归：DoH 解析器内部也会调 DialWithRule → dialWithRule
 		host, port, splitErr := net.SplitHostPort(addr)
-		if splitErr == nil && !isLiteralIP(host) && ctx.Value(dohResolveCtxKey) == nil && p.dohResolver != nil {
-			dohCtx := context.WithValue(ctx, dohResolveCtxKey, true)
-			if ips, err := p.dohResolver.ResolveIPs(dohCtx, host); err == nil && len(ips) > 0 {
-				// 按规则的 dns_mode 选择地址族（prefer_ipv6 / ipv6_only / ipv4_only 等），
-				// 修复之前固定选 IPv4、无视 dns_mode 配置的问题。
-				if ordered := orderIPsByDNSMode(ips, rule.DNSMode); len(ordered) > 0 {
-					addr = net.JoinHostPort(ordered[0], port)
+		if splitErr == nil && !isLiteralIP(host) {
+			if hostsCandidates, ok := p.hostsDialCandidates(host, port, rule.DNSMode); ok {
+				if len(hostsCandidates) == 0 {
+					return nil, fmt.Errorf("hosts entry for %s has no usable address for dns_mode %q", host, rule.DNSMode)
+				}
+				addr = hostsCandidates[0]
+			} else if ctx.Value(dohResolveCtxKey) == nil && p.dohResolver != nil {
+				dohCtx := context.WithValue(ctx, dohResolveCtxKey, true)
+				if ips, err := p.dohResolver.ResolveIPs(dohCtx, host); err == nil && len(ips) > 0 {
+					// 按规则的 dns_mode 选择地址族（prefer_ipv6 / ipv6_only / ipv4_only 等），
+					// 修复之前固定选 IPv4、无视 dns_mode 配置的问题。
+					if ordered := orderIPsByDNSMode(ips, rule.DNSMode); len(ordered) > 0 {
+						addr = net.JoinHostPort(ordered[0], port)
+					}
 				}
 			}
 		}
-		if localAddr := p.getPhysicalLocalAddr(addr); localAddr != nil {
-			dialer.LocalAddr = localAddr
-		}
-		// 只设 LocalAddr 不足以逃出 TUN：内核仍可能按路由表把包送回隧道。
-		// 必须同时用 Control 绑接口索引，这才是真正绕开隧道的那一步。
-		if control := p.getPhysicalDialControl(addr); control != nil {
-			dialer.Control = control
+		// Loopback targets (for example hosts entries mapped to 127.0.0.1)
+		// never enter the TUN route, so pinning them to a physical interface
+		// would only break the direct local connection.
+		if !isLoopbackAddr(addr) {
+			if localAddr := p.getPhysicalLocalAddr(addr); localAddr != nil {
+				dialer.LocalAddr = localAddr
+			}
+			// 只设 LocalAddr 不足以逃出 TUN：内核仍可能按路由表把包送回隧道。
+			// 必须同时用 Control 绑接口索引，这才是真正绕开隧道的那一步。
+			if control := p.getPhysicalDialControl(addr); control != nil {
+				dialer.Control = control
+			}
 		}
 	}
 
@@ -598,6 +650,17 @@ func (p *ProxyServer) dialWithRule(ctx context.Context, network, addr string, ru
 type dohResolveCtxKeyType int
 
 const dohResolveCtxKey dohResolveCtxKeyType = 0
+
+// isLoopbackAddr reports whether addr (host:port or bare host) targets a
+// loopback address.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	return ip != nil && ip.IsLoopback()
+}
 
 // outboundFamily 根据目标地址判定地址族。IPv6 字面量与 IPv4-mapped 形式都要
 // 正确识别，否则会用 IPv4 的网卡去连 IPv6 目标，直接 dial 失败。
@@ -669,6 +732,7 @@ func (p *ProxyServer) EstablishUpstreamConn(host string, rule Rule, dialCandidat
 }
 
 func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidates []string, initialALPN string) (net.Conn, string, error) {
+	rule = p.hostsAdjustedRule(host, rule)
 	// Ultimate Defense: Flatten and sanitize candidates to guarantee they are split and contain ports
 	var sanitized []string
 	seen := map[string]struct{}{}

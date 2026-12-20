@@ -39,7 +39,9 @@ type Manager struct {
 	udpRelay UDPRelay
 	// quicRewrite 是可选的 QUIC Initial 重写钩子：fake-ip UDP 命中重写策略时
 	// 按站点规则重写后直连真实服务器（CircumVolve QUIC rewrite）。
-	quicRewrite    QUICRewriteFunc
+	quicRewrite QUICRewriteFunc
+	// hostsLookup 是可选的系统 hosts 查询钩子：DNS 应答优先返回 hosts 映射。
+	hostsLookup    HostsLookupFunc
 	ifaceConfig    netiface.Config
 	iface          *netiface.Selector
 	networkMonitor tun.NetworkUpdateMonitor
@@ -87,6 +89,19 @@ func (m *Manager) SetQUICRewrite(hook QUICRewriteFunc) {
 	// 已启动时立即生效，改规则无需重启 TUN。
 	if handler != nil {
 		handler.SetQUICRewrite(hook)
+	}
+}
+
+// SetHostsLookup 注入系统 hosts 查询钩子：TUN DNS 命中 hosts 映射时直接
+// 返回映射地址，不分配 fake-ip，也不向 DoH 上游泄露查询。传 nil 关闭。
+// 已启动时立即生效，切换设置无需重启 TUN。
+func (m *Manager) SetHostsLookup(lookup HostsLookupFunc) {
+	m.mu.Lock()
+	m.hostsLookup = lookup
+	handler := m.handler
+	m.mu.Unlock()
+	if handler != nil {
+		handler.SetHostsLookup(lookup)
 	}
 }
 
@@ -265,6 +280,9 @@ func (m *Manager) Start(cfg proxy.TUNConfig, proxyAddr string) (err error) {
 	}
 	if m.quicRewrite != nil {
 		m.handler.SetQUICRewrite(m.quicRewrite)
+	}
+	if m.hostsLookup != nil {
+		m.handler.SetHostsLookup(m.hostsLookup)
 	}
 
 	stackStart := time.Now()

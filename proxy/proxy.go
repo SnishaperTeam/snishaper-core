@@ -350,9 +350,12 @@ type SettingsConfig struct {
 	MigrationEnabled              *bool             `json:"migration_enabled,omitempty"`
 	MigrationServer               string            `json:"migration_server,omitempty"`
 	DefaultDNSMode                string            `json:"default_dns_mode,omitempty"` // "" = DoH（默认）；"system" = 未命中规则的直连流量用系统 DNS
-	UpdateChannel                 string            `json:"update_channel,omitempty"`
-	DownloadSource                string            `json:"download_source,omitempty"`
-	CustomDownloadSource          string            `json:"custom_download_source,omitempty"`
+	// RespectSystemHosts makes domain resolution consult the OS hosts file
+	// before DoH/system DNS and keeps hosts-mapped domains off proxy routes.
+	RespectSystemHosts   bool   `json:"respect_system_hosts,omitempty"`
+	UpdateChannel        string `json:"update_channel,omitempty"`
+	DownloadSource       string `json:"download_source,omitempty"`
+	CustomDownloadSource string `json:"custom_download_source,omitempty"`
 }
 
 // NAT64Profile stores a NAT64 prefix configuration.
@@ -495,6 +498,8 @@ type ProxyServer struct {
 	ifaceConfig netiface.Config
 	// iface 是网卡选择器实例；原单仓实现用包级缓存，库化后随 ProxyServer 实例化。
 	iface *netiface.Selector
+	// hosts caches the operating-system hosts file when RespectSystemHosts is on.
+	hosts *hostsTable
 	// brand 标识嵌入方产品名，出站网卡选择据此排除自家 TUN。
 	brand config.Brand
 
@@ -608,6 +613,7 @@ func NewProxyServer(addr string, opts ...Option) *ProxyServer {
 		transport:  transport,
 		logger:     log.Nop,
 		iface:      netiface.NewSelector(),
+		hosts:      newHostsTable(systemHostsPath()),
 		conns:      newConnRegistry(),
 	}
 	applyProxyOptions(p, opts)

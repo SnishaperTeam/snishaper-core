@@ -81,6 +81,10 @@ DoH 解析、ECH/TLS 分片、GFWList 分流、TUN（sing-tun）、网卡选择�
   做守卫测试——规则数据文件随应用仓库，不随库分发。
 - `dohresolver.CertVerifyConfig = config.CertVerifyConfig` 等类型别名
   保持既有引用路径可用。
+- 系统 hosts 尊重：`proxy` 包内解析并缓存 OS hosts 文件（自动检测变更），
+  由 `ProxyServer.LookupSystemHosts` 暴露给嵌入方；TUN DNS 通过
+  `singtun.Manager.SetHostsLookup` / `singtun.HostsLookupFunc` 注入同一
+  查询，行为开关持久化在 settings.json 的 `respect_system_hosts`。
 
 ## 原项目改造
 

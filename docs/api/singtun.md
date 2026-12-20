@@ -7,7 +7,7 @@ singtun 基于 sing-tun 实现 TUN 设备的创建、系统流量接管与转发
 设计要点：
 
 - **品牌隔离**：`NewManagerFor` 让 TUN 网卡默认名与残留网卡清理按嵌入方品牌匹配，避免两个嵌入方互删对方网卡。Windows 上残留网卡清理（`SetupAPI`）严格限定在本项目自建适配器：sing-tun 与 sing-box / mihomo 共用同一 Wintun 驱动，仅凭 "sing-tun" 描述匹配会误删并发运行的 sing-box 网卡；非 Windows 平台该清理为 no-op。
-- **依赖方向受控**：`SetUDPRelay` / `SetQUICRewrite` 以接口/钩子注入 UDP 隧道与 QUIC 重写策略——本包不依赖订阅栈，否则形成 import 环；实现由代理层提供。
+- **依赖方向受控**：`SetUDPRelay` / `SetQUICRewrite` / `SetHostsLookup` 以接口/钩子注入 UDP 隧道、QUIC 重写策略与系统 hosts 查询——本包不依赖订阅栈，否则形成 import 环；实现由代理层提供。
 - **关闭路径分级**：`Stop` 是可重复调用的运行时停止；`Release` 回收存量连接但不置终态标记（Start 失败回滚无需重建 Handler）；`Shutdown` 是进程退出路径上的终态销毁。
 - **SNI 嗅探自包含**（设计决策 D2）：`ParseClientHelloRecord` / `SniffClientHello` 是 singtun 内自包含的 TLS 解析器，不扩展 tlsfrag——tlsfrag 面向分片偏移，本模块面向结构化 SNI/ECH 信息，消费者不同。
 - 日志经 `logf func(string)` 注入，同时桥接为 `slog.Logger` 供 sing-tun 栈使用。
@@ -72,8 +72,15 @@ func (m *Manager) SetQUICRewrite(hook QUICRewriteFunc)
 注入按域名查策略的 QUIC Initial 重写钩子（TUN fake-ip UDP 路径）。传 nil 恢复丢弃 fake-ip UDP、等浏览器回退 TCP 的旧行为。由代理层实现（通常是 `RuleManager.MatchQUICStrategies` 的适配闭包）；已启动时立即生效，改规则无需重启 TUN。
 
 ```go
+func (m *Manager) SetHostsLookup(lookup HostsLookupFunc)
+```
+
+注入系统 hosts 查询钩子：TUN DNS 应答命中 hosts 映射时直接返回映射地址，不分配 fake-ip，也不向 DoH 上游查询；非 A/AAAA 查询返回空 NOERROR。传 nil 关闭；已启动时立即生效。通常传入 `ProxyServer.LookupSystemHosts`。
+
+```go
 mgr.SetUDPRelay(relayImpl)
 mgr.SetQUICRewrite(quicHook)
+mgr.SetHostsLookup(proxyServer.LookupSystemHosts)
 ```
 
 ## Handler
@@ -108,6 +115,7 @@ handler := singtun.NewHandler("127.0.0.1:8080", resolver, logf)
 | `SetInterfaceConfig(cfg netiface.Config)` | 设置出站流量绑定的网卡配置 |
 | `SetUDPRelay(relay UDPRelay)` | 注入把 UDP 经代理节点隧穿的解析器；传 nil 恢复仅直连 UDP |
 | `SetQUICRewrite(hook QUICRewriteFunc)` | 安装 fake-ip UDP 路径上按域名的 QUIC Initial 重写钩子；传 nil 恢复丢弃并回退 TCP |
+| `SetHostsLookup(lookup HostsLookupFunc)` | 安装系统 hosts 查询钩子，命中时 DNS 直接返回 hosts 地址；传 nil 关闭 |
 
 ### 生命周期
 
@@ -189,6 +197,18 @@ if info.IsTLS && info.SNI != "" { /* 用 SNI 做分流 */ }
 ```
 
 ## 扩展点
+
+### HostsLookupFunc
+
+```go
+type HostsLookupFunc func(domain string) ([]netip.Addr, bool)
+```
+
+`HostsLookupFunc` 返回系统 hosts 文件为域名映射的地址；`ok=false` 表示无映射或功能未开启，DNS 查询按原有 fake-ip/DoH 流程处理。命中时 TUN DNS 只返回请求地址族的映射地址（另一族返回空 NOERROR），且非 A/AAAA 查询不再转发 DoH。
+
+```go
+mgr.SetHostsLookup(proxyServer.LookupSystemHosts)
+```
 
 ### UDPRelay
 

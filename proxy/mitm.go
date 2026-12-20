@@ -294,6 +294,7 @@ func (p *ProxyServer) makeMITMTLSConfig(connectHost string, caCert *x509.Certifi
 }
 
 func (p *ProxyServer) handleTransparent(clientConn, upstreamConn net.Conn, host string, rule Rule) {
+	rule = p.hostsAdjustedRule(host, rule)
 	if upstreamConn == nil {
 		p.tracef("[Tunnel] Dialing upstream directly for %s...", host)
 		var err error
@@ -494,6 +495,7 @@ func (p *ProxyServer) NewQUICRoundTripperWithDialCallback(host string, rule Rule
 // first resolved candidate immediately and the successful candidate on dial.
 // dial and candidates are injection seams; production passes nil for both.
 func (p *ProxyServer) newQUICRoundTripper(host string, rule Rule, onDial func(string), dial quicDialFunc, candidates []string) (*http3.Transport, error) {
+	rule = p.hostsAdjustedRule(host, rule)
 	if dial == nil {
 		dial = quic.DialAddr
 	}

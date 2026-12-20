@@ -70,6 +70,9 @@ type Handler struct {
 	// fake-ip UDP 命中重写策略时，Initial 按站点规则重写后直连真实服务器，
 	// 而非丢弃等浏览器回退 TCP。
 	quicRewrite QUICRewriteFunc
+	// hostsLookup 可选：查询系统 hosts 文件映射，命中时 DNS 应答返回映射地址
+	// 而非 fake-ip，且不向 DoH 泄露查询。
+	hostsLookup HostsLookupFunc
 	mu          sync.Mutex
 	live        map[net.Conn]struct{}
 	// livePacket 与 live 分开统计：packet conn 的关闭语义不同，
@@ -115,6 +118,33 @@ func (h *Handler) getUDPRelay() UDPRelay {
 // ok=false (or a nil func) keeps the legacy fake-ip UDP behavior: drop the
 // datagram and let the client fall back to TCP.
 type QUICRewriteFunc func(domain string) (quicrewrite.Strategies, bool)
+
+// HostsLookupFunc returns the addresses the operating-system hosts file maps
+// to domain. ok=false means no mapping (or the feature is disabled) and DNS
+// resolution proceeds normally.
+type HostsLookupFunc func(domain string) ([]netip.Addr, bool)
+
+// SetHostsLookup installs the system-hosts lookup consulted before fake-ip
+// allocation and DoH resolution for TUN DNS queries. Passing nil disables it.
+func (h *Handler) SetHostsLookup(lookup HostsLookupFunc) {
+	h.mu.Lock()
+	h.hostsLookup = lookup
+	h.mu.Unlock()
+}
+
+func (h *Handler) getHostsLookup() HostsLookupFunc {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hostsLookup
+}
+
+func (h *Handler) lookupHosts(domain string) ([]netip.Addr, bool) {
+	lookup := h.getHostsLookup()
+	if lookup == nil {
+		return nil, false
+	}
+	return lookup(domain)
+}
 
 // SetQUICRewrite installs the per-domain QUIC Initial rewrite hook used on
 // the fake-ip UDP path. Passing nil restores drop-and-TCP-fallback.
@@ -780,6 +810,11 @@ func (h *Handler) handleRawDNSPacket(payload []byte, source M.Socksaddr, destina
 	question := msg.Question[0]
 	domain := dns.CanonicalName(question.Name)
 
+	if hosts, ok := h.lookupHosts(domain); ok {
+		h.serveHostsReply(msg, domain, hosts, question.Qtype, destination, writer)
+		return
+	}
+
 	if question.Qtype != dns.TypeA && question.Qtype != dns.TypeAAAA {
 		h.dispatchDNSRealPacket(msg, domain, destination, writer)
 		return
@@ -828,6 +863,62 @@ func (h *Handler) handleRawDNSPacket(payload []byte, source M.Socksaddr, destina
 		})
 	}
 
+	respBytes, err := resp.Pack()
+	if err != nil {
+		h.logger.Warn("failed to pack DNS response", "error", err)
+		return
+	}
+	respBuf := buf.NewPacket()
+	respBuf.Write(respBytes)
+	if err := writer.WritePacket(respBuf, destination); err != nil {
+		h.logger.Warn("failed to write DNS response", "error", err)
+	}
+}
+
+// hostsTTL is the TTL of DNS answers built from the operating-system hosts
+// file. Hosts entries are static configuration, not upstream records.
+const hostsTTL = 60
+
+// serveHostsReply answers a DNS query from a hosts-file mapping. Only the
+// requested address family is returned; a mapping without that family yields
+// an empty NOERROR answer so clients fall back to the mapped family. Non
+// address queries (for example HTTPS/SVCB) also return an empty NOERROR
+// instead of leaking the name to DoH.
+func (h *Handler) serveHostsReply(msg *dns.Msg, domain string, hosts []netip.Addr, qtype uint16, destination M.Socksaddr, writer N.PacketWriter) {
+	resp := new(dns.Msg)
+	resp.SetReply(msg)
+	resp.RecursionAvailable = true
+	for _, addr := range hosts {
+		addr = addr.Unmap()
+		switch qtype {
+		case dns.TypeA:
+			if !addr.Is4() {
+				continue
+			}
+			resp.Answer = append(resp.Answer, &dns.A{
+				Hdr: dns.RR_Header{
+					Name:   domain,
+					Rrtype: dns.TypeA,
+					Class:  dns.ClassINET,
+					Ttl:    hostsTTL,
+				},
+				A: AsNetIP(addr).To4(),
+			})
+		case dns.TypeAAAA:
+			if !addr.Is6() {
+				continue
+			}
+			resp.Answer = append(resp.Answer, &dns.AAAA{
+				Hdr: dns.RR_Header{
+					Name:   domain,
+					Rrtype: dns.TypeAAAA,
+					Class:  dns.ClassINET,
+					Ttl:    hostsTTL,
+				},
+				AAAA: AsNetIP(addr).To16(),
+			})
+		}
+	}
 	respBytes, err := resp.Pack()
 	if err != nil {
 		h.logger.Warn("failed to pack DNS response", "error", err)
@@ -1123,7 +1214,7 @@ func (h *Handler) forwardUDPDirect(ctx context.Context, conn N.PacketConn, sourc
 // the legacy drop-and-TCP-fallback behavior.
 func (h *Handler) tryQUICRewrite(ctx context.Context, conn N.PacketConn, destination M.Socksaddr, onClose N.CloseHandlerFunc) bool {
 	hook := h.getQUICRewrite()
-	if hook == nil || h.resolver == nil {
+	if hook == nil {
 		return false
 	}
 	domain, ok := h.fakeIP.Lookup(destination.Addr)
@@ -1134,14 +1225,25 @@ func (h *Handler) tryQUICRewrite(ctx context.Context, conn N.PacketConn, destina
 	if !ok {
 		return false
 	}
-	// 解析带超时（DoH 上游可能长时间不响应，见 handleDNSRealPacket 的教训）；
-	// 失败保持旧行为（丢弃回退 TCP），不能比旧行为更差。
-	resolveCtx, cancel := context.WithTimeout(ctx, dnsResolveTimeout)
-	defer cancel()
-	ips, err := h.resolver.ResolveIPs(resolveCtx, domain)
-	if err != nil {
-		h.logger.Warn("quic rewrite: resolve failed", "domain", domain, "error", err)
-		return false
+	var ips []string
+	if hosts, hosted := h.lookupHosts(domain); hosted {
+		for _, addr := range hosts {
+			ips = append(ips, addr.Unmap().String())
+		}
+	} else {
+		if h.resolver == nil {
+			return false
+		}
+		// 解析带超时（DoH 上游可能长时间不响应，见 handleDNSRealPacket 的教训）；
+		// 失败保持旧行为（丢弃回退 TCP），不能比旧行为更差。
+		resolveCtx, cancel := context.WithTimeout(ctx, dnsResolveTimeout)
+		var err error
+		ips, err = h.resolver.ResolveIPs(resolveCtx, domain)
+		cancel()
+		if err != nil {
+			h.logger.Warn("quic rewrite: resolve failed", "domain", domain, "error", err)
+			return false
+		}
 	}
 	// 优先 IPv4（fake-ip 通常是 v4 段，客户端按 v4 语义发起会话）
 	var destIP net.IP

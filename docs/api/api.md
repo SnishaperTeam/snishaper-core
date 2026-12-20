@@ -96,6 +96,7 @@ func main() {
 - **日志注入**：组件不直接打日志到全局 logger，统一通过构造函数注入 `log.Logger`。
 - **functional options**：可配置组件的构造函数采用 options 模式（`WithXxx`），未指定的项走默认值。
 - **平台隔离**：平台相关实现（Windows 注册表、TUN 等）封装在独立包内，接口保持跨平台一致。
+- **系统 hosts 尊重**：`proxy.ProxyServer.LookupSystemHosts` 在 `respect_system_hosts` 开启时查询系统 hosts 文件，命中域名跳过 DoH/系统 DNS 与代理规则；TUN DNS 经 `singtun.Manager.SetHostsLookup` 接入同一查询。
 
 ## 其他资源
 

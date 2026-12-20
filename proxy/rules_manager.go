@@ -57,6 +57,7 @@ type RuleManager struct {
 	migrationEnabled     bool
 	migrationServer      string
 	defaultDNSMode       string
+	respectSystemHosts   bool
 	updateChannel        string
 	downloadSource       string
 	customDownloadSource string
@@ -675,6 +676,7 @@ func (rm *RuleManager) loadSettingsConfig() error {
 	}
 	rm.migrationServer = config.MigrationServer
 	rm.defaultDNSMode = normalizeDNSMode(config.DefaultDNSMode)
+	rm.respectSystemHosts = config.RespectSystemHosts
 	rm.updateChannel = config.UpdateChannel
 	if rm.updateChannel == "" {
 		rm.updateChannel = "stable"
@@ -1444,6 +1446,7 @@ func (rm *RuleManager) settingsSnapshot() SettingsConfig {
 		MigrationEnabled:     &migrationEnabled,
 		MigrationServer:      rm.migrationServer,
 		DefaultDNSMode:       rm.defaultDNSMode,
+		RespectSystemHosts:   rm.respectSystemHosts,
 		UpdateChannel:        rm.updateChannel,
 		DownloadSource:       rm.downloadSource,
 		CustomDownloadSource: rm.customDownloadSource,
@@ -1761,6 +1764,23 @@ func (rm *RuleManager) SetDefaultDNSMode(mode string) error {
 	}
 	rm.mu.Lock()
 	rm.defaultDNSMode = normalized
+	rm.mu.Unlock()
+	return rm.saveSettingsConfig()
+}
+
+// GetRespectSystemHosts reports whether domain resolution honours the
+// operating-system hosts file.
+func (rm *RuleManager) GetRespectSystemHosts() bool {
+	rm.mu.RLock()
+	defer rm.mu.RUnlock()
+	return rm.respectSystemHosts
+}
+
+// SetRespectSystemHosts enables or disables honouring the operating-system
+// hosts file for domain resolution.
+func (rm *RuleManager) SetRespectSystemHosts(enabled bool) error {
+	rm.mu.Lock()
+	rm.respectSystemHosts = enabled
 	rm.mu.Unlock()
 	return rm.saveSettingsConfig()
 }

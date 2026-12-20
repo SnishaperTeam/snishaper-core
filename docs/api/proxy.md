@@ -337,6 +337,10 @@ if summary.Changed() {
 | `SetDownloadSource` | `func (rm *RuleManager) SetDownloadSource(src string) error` | 设置下载源 |
 | `GetCustomDownloadSource` | `func (rm *RuleManager) GetCustomDownloadSource() string` | 返回自定义下载源前缀 |
 | `SetCustomDownloadSource` | `func (rm *RuleManager) SetCustomDownloadSource(prefix string) error` | 设置自定义下载源前缀 |
+| `GetDefaultDNSMode` | `func (rm *RuleManager) GetDefaultDNSMode() string` | 返回未命中规则的直连流量的解析方式（`""` = DoH，`"system"` = 系统 DNS） |
+| `SetDefaultDNSMode` | `func (rm *RuleManager) SetDefaultDNSMode(mode string) error` | 设置未命中规则的直连流量的解析方式 |
+| `GetRespectSystemHosts` | `func (rm *RuleManager) GetRespectSystemHosts() bool` | 是否在解析域名前优先使用系统 hosts 文件映射 |
+| `SetRespectSystemHosts` | `func (rm *RuleManager) SetRespectSystemHosts(enabled bool) error` | 开启/关闭尊重系统 hosts：命中 hosts 的域名直接使用映射地址，跳过 DoH/系统 DNS 与代理规则转发 |
 
 ---
 
@@ -452,6 +456,7 @@ log.Printf("down=%d up=%d, active=%d", down, up, len(srv.ActiveConnections()))
 | `NewQUICRoundTripper` | `func (p *ProxyServer) NewQUICRoundTripper(host string, rule Rule) (*http3.Transport, error)` | 创建按规则拨号（含 NAT64 映射）的 HTTP/3 transport |
 | `FetchECH` | `func (p *ProxyServer) FetchECH(ctx context.Context, domain string, dohURL string) ([]byte, error)` | 通过 DoH 获取域名的 ECH 配置；`dohURL` 非空时直连该 URL |
 | `GetDoHResolver` | `func (p *ProxyServer) GetDoHResolver() *dohresolver.FailoverResolver` | 返回 DoH 故障转移解析器 |
+| `LookupSystemHosts` | `func (p *ProxyServer) LookupSystemHosts(domain string) ([]netip.Addr, bool)` | 当 `respect_system_hosts` 开启且域名命中系统 hosts 文件时返回映射地址；设置关闭、未挂载 `RuleManager` 或无映射时 `ok=false` |
 | `UpdateECHProfileConfig` | `func (p *ProxyServer) UpdateECHProfileConfig(profileID string, configBytes []byte)` | 把新的 ECH 配置字节存到匹配该档案的规则上 |
 
 ```go
@@ -804,13 +809,15 @@ type SettingsConfig struct {
 	IPPools                       []IPPoolConfig    `json:"ip_pools,omitempty"`
 	MigrationEnabled              *bool             `json:"migration_enabled,omitempty"`
 	MigrationServer               string            `json:"migration_server,omitempty"`
+	DefaultDNSMode                string            `json:"default_dns_mode,omitempty"`
+	RespectSystemHosts            bool              `json:"respect_system_hosts,omitempty"`
 	UpdateChannel                 string            `json:"update_channel,omitempty"`
 	DownloadSource                string            `json:"download_source,omitempty"`
 	CustomDownloadSource          string            `json:"custom_download_source,omitempty"`
 }
 ```
 
-`SettingsConfig` 持有应用级设置（settings.json 的完整结构）。`ConfigVersion` 是显式配置模式版本（缺失 = 0，legacy），与 `RulesConfig` 的同名字段语义一致。
+`SettingsConfig` 持有应用级设置（settings.json 的完整结构）。`ConfigVersion` 是显式配置模式版本（缺失 = 0，legacy），与 `RulesConfig` 的同名字段语义一致。`RespectSystemHosts` 开启时，域名解析优先查询系统 hosts 文件（Windows 为系统目录下的 `System32\drivers\etc\hosts`，其他系统为 `/etc/hosts`）：命中域名直接使用 hosts 中的地址并跳过 DoH/系统 DNS，也不再被代理规则/上游/IP 池转发；hosts 文件的修改在下次查询时自动生效。
 
 ### RulesConfig / UserRulesConfig / RulesLayerInfo（分层规则）
 

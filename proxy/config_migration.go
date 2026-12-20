@@ -128,7 +128,8 @@ var knownTopLevelKeys = map[string]bool{
 	"auto_update_rules": true, "cloudflare_config": true, "auto_routing": true,
 	"tun": true, "fragment": true, "language": true, "theme": true,
 	"appearance_mode": true, "migration_enabled": true, "migration_server": true,
-	"update_channel": true, "download_source": true, "custom_download_source": true,
+	"respect_system_hosts": true,
+	"update_channel":       true, "download_source": true, "custom_download_source": true,
 	// shared
 	"config_version": true,
 }
