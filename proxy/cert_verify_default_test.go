@@ -15,20 +15,22 @@ import (
 
 func TestDefaultUpstreamCertVerify(t *testing.T) {
 	cases := []struct {
-		name string
-		sni  string
-		host string
-		want string
+		name   string
+		sni    string
+		host   string
+		policy string
+		want   string
 	}{
-		{"no fake sni verifies hostname", "", "example.com", "strict_real"},
-		{"fake sni equal to host verifies hostname", "example.com", "example.com", "strict_real"},
-		{"fake sni differing falls back to chain only", "front.example", "example.com", "chain_only"},
-		{"case and dot differences are ignored", "Example.COM.", "example.com", "strict_real"},
+		{"no fake sni verifies hostname", "", "example.com", "", "strict_real"},
+		{"fake sni equal to host verifies hostname", "example.com", "example.com", "", "strict_real"},
+		{"fake sni differing falls back to chain only", "front.example", "example.com", "", "chain_only"},
+		{"case and dot differences are ignored", "Example.COM.", "example.com", "", "strict_real"},
+		{"spoof keeps hostname verification", "front.example", "example.com", "spoof", "strict_real"},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := defaultUpstreamCertVerify(Rule{SniFake: c.sni}, c.host)
+			got := defaultUpstreamCertVerify(Rule{SniFake: c.sni, SniPolicy: c.policy}, c.host)
 			if got.Mode != c.want {
 				t.Fatalf("mode = %q, want %q", got.Mode, c.want)
 			}

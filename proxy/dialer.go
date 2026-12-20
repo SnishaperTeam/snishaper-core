@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nemu-x/desync"
 	"github.com/SnishaperTeam/snishaper-core/config"
 	"github.com/SnishaperTeam/snishaper-core/netiface"
 
@@ -643,6 +644,18 @@ func (p *ProxyServer) dialWithRule(ctx context.Context, network, addr string, ru
 		}
 	}
 
+	if isSniSpoofRule(rule) && network == "tcp" {
+		physicalControl := dialer.Control
+		dialer.Control = func(network, address string, c syscall.RawConn) error {
+			if physicalControl != nil {
+				if err := physicalControl(network, address, c); err != nil {
+					return err
+				}
+			}
+			return desync.ControlAutoTTL(network, address, c)
+		}
+	}
+
 	return dialer.DialContext(ctx, network, addr)
 }
 
@@ -761,8 +774,21 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 
 	p.tracef("[Upstream] Establishing connection to %s, candidates: %v, initial ALPN: %s", host, dialCandidates, initialALPN)
 
+	dialUpstreamTCP := func(ctx context.Context, addr string) (net.Conn, error) {
+		raw, err := p.dialWithRule(ctx, "tcp", addr, rule)
+		if err != nil {
+			return nil, err
+		}
+		conn, err := p.wrapSpoofConn(raw, rule)
+		if err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+
 	if len(dialCandidates) == 1 {
-		conn, err := p.dialWithRule(context.Background(), "tcp", dialCandidates[0], rule)
+		conn, err := dialUpstreamTCP(context.Background(), dialCandidates[0])
 		if err != nil {
 			return nil, "", err
 		}
@@ -797,7 +823,7 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 				conn.Close()
 				if newECH := p.recoverECHConfig(host, rule, echBytes, echErr); len(newECH) > 0 {
 					forcedECH = newECH
-					conn, err = p.dialWithRule(context.Background(), "tcp", dialCandidates[0], rule)
+					conn, err = dialUpstreamTCP(context.Background(), dialCandidates[0])
 					if err != nil {
 						return nil, "", err
 					}
@@ -861,7 +887,7 @@ func (p *ProxyServer) establishUpstreamConn(host string, rule Rule, dialCandidat
 			go func(addr string) {
 				defer wg.Done()
 				// 1. TCP 拨号
-				tcpConn, err := p.dialWithRule(raceCtx, "tcp", addr, rule)
+				tcpConn, err := dialUpstreamTCP(raceCtx, addr)
 				if err != nil {
 					reportPoolResult(addr, err)
 					select {

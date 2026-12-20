@@ -3,6 +3,7 @@ module github.com/SnishaperTeam/snishaper-core
 go 1.27
 
 require (
+	github.com/Nemu-x/desync v0.2.1
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/metacubex/mihomo v1.19.35
 	github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9

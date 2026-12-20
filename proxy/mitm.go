@@ -889,6 +889,8 @@ func chooseUpstreamSNI(targetHost string, rule Rule) string {
 		return ""
 	case "original":
 		return targetHost
+	case "spoof":
+		return targetHost
 	case "fake":
 		if strings.TrimSpace(rule.SniFake) != "" {
 			return rule.SniFake

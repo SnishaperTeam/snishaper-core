@@ -50,6 +50,9 @@ func normalizeCertVerifyConfig(cfg CertVerifyConfig, verifyName string) CertVeri
 // defaultUpstreamCertVerify verifies the real hostname unless the rule
 // fabricates its SNI, which cannot match a certificate name.
 func defaultUpstreamCertVerify(rule Rule, verifyName string) CertVerifyConfig {
+	if strings.EqualFold(strings.TrimSpace(rule.SniPolicy), "spoof") {
+		return CertVerifyConfig{Mode: "strict_real"}
+	}
 	fake := normalizeHost(rule.SniFake)
 	if fake != "" && fake != normalizeHost(verifyName) {
 		return CertVerifyConfig{Mode: "chain_only"}
