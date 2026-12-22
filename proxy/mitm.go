@@ -326,6 +326,18 @@ func (p *ProxyServer) handleTransparent(clientConn, upstreamConn net.Conn, host 
 			clientConn.Close()
 			return
 		}
+		mode := rule.Mode
+		if mode == "" {
+			mode = p.GetMode()
+		}
+		wrapped, wrapErr := p.wrapTunnelSpoofConn(upstreamConn, rule, mode)
+		if wrapErr != nil {
+			p.tracef("[Tunnel] SNI spoof wrap failed for %s: %v", host, wrapErr)
+			upstreamConn.Close()
+			clientConn.Close()
+			return
+		}
+		upstreamConn = wrapped
 	}
 
 	p.directTunnel(clientConn, upstreamConn)

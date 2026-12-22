@@ -132,6 +132,14 @@ func (p *ProxyServer) handleSocks5Connect(ctx context.Context, writer io.Writer,
 			socks5.SendReply(writer, statute.RepHostUnreachable, req.LocalAddr)
 			return err
 		}
+		wrapped, wrapErr := p.wrapTunnelSpoofConn(conn, rule, cr.effectiveMode)
+		if wrapErr != nil {
+			p.tracef("[SOCKS5] SNI spoof wrap failed: %v", wrapErr)
+			conn.Close()
+			socks5.SendReply(writer, statute.RepHostUnreachable, req.LocalAddr)
+			return wrapErr
+		}
+		conn = wrapped
 		defer conn.Close()
 		socks5.SendReply(writer, statute.RepSuccess, req.LocalAddr)
 		// 与其他分支一致：带上 req.Reader 中已缓冲的客户端数据（如提前发来的 ClientHello），

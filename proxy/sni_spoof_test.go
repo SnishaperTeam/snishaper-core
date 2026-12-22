@@ -51,6 +51,45 @@ func TestWrapSpoofConnRequiresSniFake(t *testing.T) {
 	}
 }
 
+func TestWrapTunnelSpoofConnModes(t *testing.T) {
+	rule := Rule{SniPolicy: "spoof", SniFake: "decoy.example.com"}
+	for _, mode := range []string{"mitm", "tls-rf", "quic", "migration", ""} {
+		client, server := net.Pipe()
+		p := NewProxyServer("127.0.0.1:0")
+		got, err := p.wrapTunnelSpoofConn(client, rule, mode)
+		_ = client.Close()
+		_ = server.Close()
+		if err != nil {
+			t.Fatalf("mode %q: unexpected error: %v", mode, err)
+		}
+		if got != client {
+			t.Fatalf("mode %q should not wrap in tunnel helper", mode)
+		}
+	}
+
+	for _, mode := range []string{"direct", "transparent"} {
+		client, server := net.Pipe()
+		t.Cleanup(func() {
+			_ = client.Close()
+			_ = server.Close()
+		})
+		p := NewProxyServer("127.0.0.1:0")
+		got, err := p.wrapTunnelSpoofConn(client, rule, mode)
+		if !desync.SupportsFake() {
+			if !errors.Is(err, desync.ErrFakeUnsupported) {
+				t.Fatalf("mode %q on unsupported platform: got %v, want ErrFakeUnsupported", mode, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("mode %q: unexpected error: %v", mode, err)
+		}
+		if got == client || got == nil {
+			t.Fatalf("mode %q: spoof rule did not wrap the conn", mode)
+		}
+	}
+}
+
 func TestWrapSpoofConnDecoy(t *testing.T) {
 	client, server := net.Pipe()
 	t.Cleanup(func() {

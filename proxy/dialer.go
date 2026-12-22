@@ -430,32 +430,116 @@ func (p *ProxyServer) resolveDialCandidates(ctx context.Context, cr *connectResu
 	return nil
 }
 
-// dialSerial 按顺序串行拨号候选列表，返回第一个成功的连接及其地址。
-// 全部失败时汇总每个候选的错误返回（超时候选即 i/o timeout），调用方
-// 拿到的错误要能看出每个候选分别是怎么失败的。
-// ctx 取消（客户端已断开）时立即终止，不为已放弃的连接继续逐个
-// 消耗 10s 拨号超时 —— 这是 goroutine 堆积 OOM（issue #181）的主路径。
-func (p *ProxyServer) dialSerial(ctx context.Context, rule Rule, candidates []string) (net.Conn, string, error) {
-	var errs []error
-	for _, addr := range candidates {
-		conn, err := p.dialWithRule(ctx, "tcp", addr, rule)
-		if err == nil {
-			return conn, addr, nil
-		}
-		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
-		}
-		if pool := p.poolForRule(rule); pool != nil {
-			pool.ReportFailure(addr)
-		}
-		errs = append(errs, fmt.Errorf("%s: %w", addr, err))
-	}
-	if len(errs) == 0 {
+// happyEyeballsDelay 是 RFC 8305 推荐的连接尝试间隔：首个候选立即拨号，
+// 后续候选每隔 250ms 启动一个，前一个失败时立即启动下一个。
+const happyEyeballsDelay = 250 * time.Millisecond
+
+// dialHappyEyeballs 使用 Happy Eyeballs（RFC 8305）风格交错拨号候选列表，
+// 返回第一个成功的连接及其地址。不可达或超时的候选不会阻塞后续候选。
+// 全部失败时按候选顺序汇总每个候选的错误返回；ctx 取消（客户端已断开）
+// 时立即取消其余尝试，避免为已放弃的连接堆积 goroutine（issue #181）。
+func (p *ProxyServer) dialHappyEyeballs(ctx context.Context, rule Rule, candidates []string) (net.Conn, string, error) {
+	if len(candidates) == 0 {
 		return nil, "", errors.New("no dial candidates")
 	}
-	// 汇总所有候选的失败原因：只返回最后一个会让不可达地址族的报错
-	// 覆盖掉真正的失败点，排障时看到的是误导性的错误。
-	return nil, "", fmt.Errorf("all %d dial candidates failed: %w", len(errs), errors.Join(errs...))
+
+	type dialResult struct {
+		conn net.Conn
+		addr string
+		err  error
+	}
+
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make(chan dialResult, len(candidates))
+	var wg sync.WaitGroup
+
+	launch := func(addr string) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			conn, err := p.dialWithRule(raceCtx, "tcp", addr, rule)
+			results <- dialResult{conn: conn, addr: addr, err: err}
+		}()
+	}
+
+	launch(candidates[0])
+	next := 1
+	launched := 1
+	pending := 1
+
+	timer := time.NewTimer(happyEyeballsDelay)
+	defer timer.Stop()
+
+	errs := make(map[string]error, len(candidates))
+	for {
+		timerC := timer.C
+		if launched >= len(candidates) {
+			timerC = nil
+		}
+
+		select {
+		case <-ctx.Done():
+			cancel()
+			wg.Wait()
+			return nil, "", ctx.Err()
+
+		case res := <-results:
+			pending--
+			if res.err == nil && raceCtx.Err() == nil {
+				cancel()
+				wg.Wait()
+				return res.conn, res.addr, nil
+			}
+			if ctx.Err() != nil || raceCtx.Err() != nil {
+				cancel()
+				wg.Wait()
+				if ctx.Err() != nil {
+					return nil, "", ctx.Err()
+				}
+				return nil, "", raceCtx.Err()
+			}
+			if pool := p.poolForRule(rule); pool != nil {
+				pool.ReportFailure(res.addr)
+			}
+			errs[res.addr] = res.err
+
+			// 候选快速失败时立即启动下一个，不等 250ms 定时器。
+			if next < len(candidates) {
+				launch(candidates[next])
+				next++
+				launched++
+				pending++
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(happyEyeballsDelay)
+			}
+
+			if pending == 0 && launched >= len(candidates) {
+				orderedErrs := make([]error, 0, len(errs))
+				for _, addr := range candidates {
+					if err, ok := errs[addr]; ok {
+						orderedErrs = append(orderedErrs, fmt.Errorf("%s: %w", addr, err))
+					}
+				}
+				return nil, "", fmt.Errorf("all %d dial candidates failed: %w", len(orderedErrs), errors.Join(orderedErrs...))
+			}
+
+		case <-timerC:
+			if next < len(candidates) {
+				launch(candidates[next])
+				next++
+				launched++
+				pending++
+				timer.Reset(happyEyeballsDelay)
+			}
+		}
+	}
 }
 
 // buildDoHFallbackCandidates 在主拨号候选全部失败后，用 DoH 重新解析客户端
@@ -515,10 +599,16 @@ func (p *ProxyServer) dialUpstream(ctx context.Context, cr *connectResult) error
 			return fmt.Errorf("hosts entry for %s has no usable address for dns_mode %q", cr.targetHost, cr.rule.DNSMode)
 		}
 		p.tracef("[Connect] Respect system hosts: %s -> %v", cr.targetHost, hostsCandidates)
-		conn, dialedAddr, err := p.dialSerial(ctx, p.hostsAdjustedRule(cr.targetHost, cr.rule), hostsCandidates)
+		conn, dialedAddr, err := p.dialHappyEyeballs(ctx, p.hostsAdjustedRule(cr.targetHost, cr.rule), hostsCandidates)
 		if err != nil {
 			return err
 		}
+		wrapped, err := p.wrapTunnelSpoofConn(conn, cr.rule, cr.effectiveMode)
+		if err != nil {
+			_ = conn.Close()
+			return err
+		}
+		conn = wrapped
 		cr.dialCandidates = hostsCandidates
 		cr.dialAddr = dialedAddr
 		cr.conn = conn
@@ -538,6 +628,12 @@ func (p *ProxyServer) dialUpstream(ctx context.Context, cr *connectResult) error
 		}
 		conn, dialedAddr, err := pool.DialParallel(ctx, "tcp", port, prefix)
 		if err == nil {
+			wrapped, wrapErr := p.wrapTunnelSpoofConn(conn, cr.rule, cr.effectiveMode)
+			if wrapErr != nil {
+				_ = conn.Close()
+				return wrapErr
+			}
+			conn = wrapped
 			cr.dialCandidates = []string{dialedAddr}
 			cr.dialAddr = dialedAddr
 			cr.conn = conn
@@ -557,7 +653,7 @@ func (p *ProxyServer) dialUpstream(ctx context.Context, cr *connectResult) error
 		return err
 	}
 
-	conn, dialedAddr, err := p.dialSerial(ctx, cr.rule, cr.dialCandidates)
+	conn, dialedAddr, err := p.dialHappyEyeballs(ctx, cr.rule, cr.dialCandidates)
 	if err != nil {
 		// 客户端已断开时不再做 DoH 回退解析 —— 那会为已放弃的连接
 		// 再扇出一轮 DNS 查询，正是 goroutine 堆积（issue #181）的放大器。
@@ -570,13 +666,19 @@ func (p *ProxyServer) dialUpstream(ctx context.Context, cr *connectResult) error
 		}
 		p.tracef("[Connect] All %d primary candidates failed for %s (%v), retrying via DoH fallback %v",
 			len(cr.dialCandidates), cr.targetHost, err, fallback)
-		conn, dialedAddr, err = p.dialSerial(ctx, cr.rule, fallback)
+		conn, dialedAddr, err = p.dialHappyEyeballs(ctx, cr.rule, fallback)
 		if err != nil {
 			return fmt.Errorf("primary candidates failed; DoH fallback also failed: %w", err)
 		}
 		p.tracef("[Connect] DoH fallback dial success for %s via %s", cr.targetHost, dialedAddr)
 	}
 
+	wrapped, err := p.wrapTunnelSpoofConn(conn, cr.rule, cr.effectiveMode)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	conn = wrapped
 	cr.dialAddr = dialedAddr
 	cr.conn = conn
 	if pool := p.poolForRule(cr.rule); pool != nil {

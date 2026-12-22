@@ -643,6 +643,9 @@ type Rule struct {
 - `Frag`：本规则自己的分片参数（仅 `tls-rf` 模式使用），`nil` 表示跟随全局。
 - `QUIC`：本规则的 QUIC Initial 重写开关（TUN fake-ip UDP 路径），`nil` 或全关表示不重写（丢弃 fake-ip UDP，浏览器回退 TCP）。
 - `IPPool`：命名 IP 池（cloudfront 或用户自定义 CDN），优先于 `UseCFPool`。
+- `SniPolicy`：`spoof` 结合 `SniFake` 启用 TTL SNI 欺骗（需要非空的伪装 SNI，Windows / Linux / Android 可用）。MITM 模式在代理到上游的 uTLS 连接上使用；`direct` 与 `transparent` 模式在原始隧道连接上使用，客户端继续看到真实服务器证书，不需要 CA 证书。
+
+多候选拨号使用 Happy Eyeballs 风格（RFC 8305）：首个候选立即拨号，后续候选每 250ms 启动，候选失败时立即启动下一个，首个成功的连接获胜并取消其余尝试。
 
 ### SiteGroup
 
