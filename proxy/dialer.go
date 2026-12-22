@@ -101,6 +101,15 @@ func orderIPsByDNSMode(ips []string, dnsMode string) []string {
 	}
 }
 
+func orderedDialCandidates(raw []string, port, dnsMode string) []string {
+	ordered := orderIPsByDNSMode(raw, dnsMode)
+	candidates := make([]string, 0, len(ordered))
+	for _, ip := range ordered {
+		candidates = append(candidates, net.JoinHostPort(ip, port))
+	}
+	return candidates
+}
+
 func (p *ProxyServer) resolveDomainCandidates(ctx context.Context, host, port, dnsMode string) []string {
 	if isLiteralIP(host) {
 		return []string{net.JoinHostPort(host, port)}
@@ -112,11 +121,13 @@ func (p *ProxyServer) resolveDomainCandidates(ctx context.Context, host, port, d
 	if dnsMode == "system" {
 		ips, err := net.LookupIP(host)
 		if err == nil && len(ips) > 0 {
-			candidates := make([]string, 0, len(ips))
+			raw := make([]string, 0, len(ips))
 			for _, ip := range ips {
-				candidates = append(candidates, net.JoinHostPort(ip.String(), port))
+				raw = append(raw, ip.String())
 			}
-			return candidates
+			if candidates := orderedDialCandidates(raw, port, dnsMode); len(candidates) > 0 {
+				return candidates
+			}
 		}
 		return []string{net.JoinHostPort(host, port)}
 	}
@@ -126,12 +137,9 @@ func (p *ProxyServer) resolveDomainCandidates(ctx context.Context, host, port, d
 		if err == nil && len(ips) > 0 {
 			// 按 dns_mode 排序/过滤 v4/v6（prefer_ipv6 / ipv6_only / ipv4_only 等），
 			// 避免 prefer_ipv6 规则仍以 IPv4 优先导致拨号失败。
-			ordered := orderIPsByDNSMode(ips, dnsMode)
-			candidates := make([]string, 0, len(ordered))
-			for _, ip := range ordered {
-				candidates = append(candidates, net.JoinHostPort(ip, port))
+			if candidates := orderedDialCandidates(ips, port, dnsMode); len(candidates) > 0 {
+				return candidates
 			}
-			return candidates
 		}
 	}
 

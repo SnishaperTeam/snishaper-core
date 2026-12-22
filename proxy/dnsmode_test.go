@@ -256,3 +256,29 @@ func TestDefaultDNSModeSetting(t *testing.T) {
 		t.Fatalf("after reload, GetDefaultDNSMode() = %q, want %q", got, "system")
 	}
 }
+
+func TestOrderedDialCandidatesIPv4First(t *testing.T) {
+	raw := []string{
+		"2408:871a:6810:11:3::25",
+		"117.177.57.170",
+		"2408:872b:500:5:3::76",
+	}
+	want := []string{
+		"117.177.57.170:443",
+		"[2408:871a:6810:11:3::25]:443",
+		"[2408:872b:500:5:3::76]:443",
+	}
+	got := orderedDialCandidates(raw, "443", "system")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("orderedDialCandidates = %v, want %v", got, want)
+	}
+}
+
+func TestOrderedDialCandidatesIPv4Only(t *testing.T) {
+	raw := []string{"2408:871a:6810:11:3::25", "117.177.57.170"}
+	got := orderedDialCandidates(raw, "443", "ipv4_only")
+	want := []string{"117.177.57.170:443"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("orderedDialCandidates = %v, want %v", got, want)
+	}
+}
