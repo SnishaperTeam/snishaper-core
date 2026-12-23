@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"net"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -78,5 +79,45 @@ func TestDialHappyEyeballsContextCancel(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("context cancellation took too long: %v", time.Since(start))
+	}
+}
+
+// TestInterleaveByFamily verifies RFC 8305 address-family interleaving: the
+// preferred family stays first, and the other family is tried right after the
+// first failure instead of after every address of the preferred family.
+func TestInterleaveByFamily(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{
+			name: "v6 first stays v6 first",
+			in:   []string{"[2001:db8::1]:443", "[2001:db8::2]:443", "1.1.1.1:443", "8.8.8.8:443"},
+			want: []string{"[2001:db8::1]:443", "1.1.1.1:443", "[2001:db8::2]:443", "8.8.8.8:443"},
+		},
+		{
+			name: "v4 first stays v4 first",
+			in:   []string{"1.1.1.1:443", "8.8.8.8:443", "[2001:db8::1]:443", "[2001:db8::2]:443"},
+			want: []string{"1.1.1.1:443", "[2001:db8::1]:443", "8.8.8.8:443", "[2001:db8::2]:443"},
+		},
+		{
+			name: "single family unchanged",
+			in:   []string{"[2001:db8::1]:443", "[2001:db8::2]:443"},
+			want: []string{"[2001:db8::1]:443", "[2001:db8::2]:443"},
+		},
+		{
+			name: "hostname candidates unchanged",
+			in:   []string{"example.com:443", "1.1.1.1:443"},
+			want: []string{"example.com:443", "1.1.1.1:443"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := interleaveByFamily(tt.in)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("interleaveByFamily(%v) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
 	}
 }

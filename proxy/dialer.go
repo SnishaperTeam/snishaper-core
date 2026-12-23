@@ -434,6 +434,58 @@ func (p *ProxyServer) resolveDialCandidates(ctx context.Context, cr *connectResu
 // 后续候选每隔 250ms 启动一个，前一个失败时立即启动下一个。
 const happyEyeballsDelay = 250 * time.Millisecond
 
+// interleaveByFamily 按 RFC 8305 交错地址族重排拨号候选：IPv6 与 IPv4
+// 交替出现（v6, v4, v6, v4 ...），首候选的地址族保持不变。候选原先按地址族
+// 分组（例如 prefer_ipv6 时全部 IPv6 在前），若 IPv6 全部不可用，IPv4 要等
+// 所有 IPv6 候选都试过才会被拨号；交错后首个 IPv6 失败就立刻启动 IPv4 候选。
+// 列表中含非字面 IP（域名）时不做重排，保持原顺序。
+func interleaveByFamily(candidates []string) []string {
+	var v4, v6 []string
+	for _, addr := range candidates {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			host = addr
+		}
+		ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+		if ip == nil {
+			return candidates
+		}
+		if ip.To4() != nil {
+			v4 = append(v4, addr)
+		} else {
+			v6 = append(v6, addr)
+		}
+	}
+	if len(v4) == 0 || len(v6) == 0 {
+		return candidates
+	}
+
+	first, second := v6, v4
+	if isV4Candidate(candidates[0]) {
+		first, second = v4, v6
+	}
+	out := make([]string, 0, len(candidates))
+	for i := 0; i < len(first) || i < len(second); i++ {
+		if i < len(first) {
+			out = append(out, first[i])
+		}
+		if i < len(second) {
+			out = append(out, second[i])
+		}
+	}
+	return out
+}
+
+// isV4Candidate 报告候选地址是否为 IPv4 字面量。
+func isV4Candidate(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	return ip != nil && ip.To4() != nil
+}
+
 // dialHappyEyeballs 使用 Happy Eyeballs（RFC 8305）风格交错拨号候选列表，
 // 返回第一个成功的连接及其地址。不可达或超时的候选不会阻塞后续候选。
 // 全部失败时按候选顺序汇总每个候选的错误返回；ctx 取消（客户端已断开）
@@ -442,6 +494,7 @@ func (p *ProxyServer) dialHappyEyeballs(ctx context.Context, rule Rule, candidat
 	if len(candidates) == 0 {
 		return nil, "", errors.New("no dial candidates")
 	}
+	candidates = interleaveByFamily(candidates)
 
 	type dialResult struct {
 		conn net.Conn
