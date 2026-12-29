@@ -84,11 +84,25 @@ func TestIPPoolUsableRequiresIPs(t *testing.T) {
 	if !p.IPPoolUsable("cloudfront") {
 		t.Fatal("fresh pool with IPs should be usable")
 	}
-	// A pool fetched more than a day ago is stale and must not serve dials.
+	// A stale pool keeps serving dials; staleness only requests a refresh.
 	pool := p.GetIPPool("cloudfront")
 	pool.SetLastFetchTime(time.Now().AddDate(0, 0, -2))
-	if p.IPPoolUsable("cloudfront") {
-		t.Fatal("stale pool must not be usable")
+	if !p.IPPoolUsable("cloudfront") {
+		t.Fatal("stale pool with IPs should stay usable")
+	}
+}
+
+func TestUpdateCloudflareIPPoolAdvancesFetchTime(t *testing.T) {
+	p := newTestProxyServer(t)
+	p.UpdateCloudflareIPPool([]string{"104.16.1.1"})
+	pool := p.GetCFPool()
+	pool.SetLastFetchTime(time.Now().AddDate(0, 0, -2))
+	if !pool.IsStale(24 * time.Hour) {
+		t.Fatal("setup: pool should be stale")
+	}
+	p.UpdateCloudflareIPPool([]string{"104.16.1.1"})
+	if pool.IsStale(24 * time.Hour) {
+		t.Fatal("UpdateCloudflareIPPool must advance lastFetchTime")
 	}
 }
 

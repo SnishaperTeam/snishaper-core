@@ -262,6 +262,11 @@ func (p *ProxyServer) buildDialCandidates(ctx context.Context, targetHost, targe
 			return upstreamCandidates
 		}
 
+		if pool := p.poolForRule(rule); pool != nil {
+			if strings.TrimSpace(rule.IPPool) == "" && (!pool.HasIPs() || pool.IsStale(24*time.Hour)) {
+				p.maybeRefreshCFPoolAsync()
+			}
+		}
 		if pool := p.poolForRule(rule); ipPoolUsable(pool) {
 			// 规则显式指定了 upstream 时它优先；upstream 为空/DIRECT 时 IP 池就是唯一
 			// 指定来源。取池中全部候选而非前若干个 —— 串行拨号需要足够的候选才能在个别
@@ -372,6 +377,9 @@ func (p *ProxyServer) resolveDialCandidates(ctx context.Context, cr *connectResu
 	}
 
 	if pool := p.poolForRule(cr.rule); pool != nil {
+		if cr.rule.IPPool == "" && (!pool.HasIPs() || pool.IsStale(24*time.Hour)) {
+			p.maybeRefreshCFPoolAsync()
+		}
 		if ipPoolUsable(pool) {
 			if addrs := pool.CandidateAddrs(port, prefix); len(addrs) > 0 {
 				cr.dialCandidates = addrs
@@ -670,6 +678,9 @@ func (p *ProxyServer) dialUpstream(ctx context.Context, cr *connectResult) error
 
 	// IP 池路径保留 DialParallel 的整池竞速：这条路径的调用方不做二次竞速，
 	// 换成串行拨号会明显拉长建连时间。
+	if pool := p.poolForRule(cr.rule); pool != nil && strings.TrimSpace(cr.rule.IPPool) == "" && (!pool.HasIPs() || pool.IsStale(24*time.Hour)) {
+		p.maybeRefreshCFPoolAsync()
+	}
 	if pool := p.poolForRule(cr.rule); ipPoolUsable(pool) {
 		_, port, _ := net.SplitHostPort(cr.targetAddr)
 		if port == "" {

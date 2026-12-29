@@ -34,11 +34,11 @@ func TestUpdateIPPoolRefreshesOnMembershipChange(t *testing.T) {
 	pool.SetLastFetchTime(time.Now().AddDate(0, 0, -2))
 
 	p.UpdateIPPool("vps", []string{"1.1.1.1"})
-	if p.IPPoolUsable("vps") {
+	if !pool.IsStale(24 * time.Hour) {
 		t.Fatal("unchanged sync must not refresh stale timestamp")
 	}
 	p.UpdateIPPool("vps", []string{"2.2.2.2:8443"})
-	if !p.IPPoolUsable("vps") {
+	if pool.IsStale(24 * time.Hour) {
 		t.Fatal("changed pool entries should refresh the pool")
 	}
 }

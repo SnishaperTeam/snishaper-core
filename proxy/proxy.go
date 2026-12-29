@@ -484,6 +484,7 @@ type ProxyServer struct {
 	socks5ChanLn *chanListener
 
 	cfRefreshCallback func()
+	cfRefreshing      atomic.Bool
 	OnStop            func(error)
 
 	// migrationCache holds persistent session tickets for migration mode,
@@ -724,6 +725,7 @@ func (p *ProxyServer) UpdateCloudflareIPPool(ips []string) {
 		return
 	}
 	p.cfPool.UpdateIPs(ips)
+	p.cfPool.SetLastFetchTime(time.Now())
 }
 
 // SetCFPoolFetchTime records when the IP list was last fetched.
@@ -742,21 +744,12 @@ func (p *ProxyServer) GetCFPool() *cfpool.CloudflarePool {
 	return p.cfPool
 }
 
-// CFPoolUsable returns true when the CF pool exists, has IPs, and is not stale (>1 day).
-// If stale, it fires an async refresh in the background.
+// CFPoolUsable returns true when the CF pool exists and has IPs. A stale pool
+// stays usable as a dial source; staleness only asks for a background refresh.
 func (p *ProxyServer) CFPoolUsable() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if p.cfPool == nil {
-		return false
-	}
-	if !p.cfPool.HasIPs() {
-		return false
-	}
-	if p.cfPool.IsStale(24 * time.Hour) {
-		return false
-	}
-	return true
+	return p.cfPool != nil && p.cfPool.HasIPs()
 }
 
 // maybeRefreshCFPoolAsync triggers an async IP refresh when the pool is stale.
@@ -765,10 +758,13 @@ func (p *ProxyServer) maybeRefreshCFPoolAsync() {
 	stale := p.cfPool == nil || !p.cfPool.HasIPs() || p.cfPool.IsStale(24*time.Hour)
 	cb := p.cfRefreshCallback
 	p.mu.RUnlock()
-	if !stale || cb == nil {
+	if !stale || cb == nil || !p.cfRefreshing.CompareAndSwap(false, true) {
 		return
 	}
-	go cb()
+	go func() {
+		defer p.cfRefreshing.Store(false)
+		cb()
+	}()
 }
 
 // SetCFRefreshCallback sets the function invoked after the pool refreshes.
@@ -956,9 +952,10 @@ func (p *ProxyServer) RemoveInvalidIPPoolIPs(name string) int {
 	return 0
 }
 
-// ipPoolUsable reports whether a pool can serve dials right now.
+// ipPoolUsable reports whether a pool can serve dials right now. Staleness
+// only triggers a refresh; a pool with IPs remains a valid dial source.
 func ipPoolUsable(pool *cfpool.CloudflarePool) bool {
-	return pool != nil && pool.HasIPs() && !pool.IsStale(24*time.Hour)
+	return pool != nil && pool.HasIPs()
 }
 
 // poolForRule resolves the pool a rule dials through: an explicit IPPool name
